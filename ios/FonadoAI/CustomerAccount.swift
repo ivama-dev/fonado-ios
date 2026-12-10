@@ -93,11 +93,16 @@ struct CloudMembership: Decodable, Identifiable {
     let id, name, role: String
     let number: String?
     let trial: Trial
-    enum CodingKeys: String, CodingKey { case id, name, role, trial; case number = "extension" }
+    let addressbook: AddressBook?
+    enum CodingKeys: String, CodingKey { case id, name, role, trial, addressbook; case number = "extension" }
     struct Trial: Decodable {
         let expires_at: Int?
         let expired: Bool
         let telephony_status: String
+    }
+    struct AddressBook: Decodable {
+        let enabled, configured: Bool
+        let resolve_incoming: Bool?
     }
 }
 struct CallForwardingSettings: Decodable {
@@ -141,6 +146,63 @@ enum CloudAutoSetup {
 }
 
 
+// Account deletion transport is independent of login renewal: the original bearer
+// and request ID recover the receipt if the server accepted a request but its reply was lost.
+struct CustomerAccountDeletionAttempt: Codable {
+    let requestID, email, ownerID, token: String
+    func validated() throws -> Self {
+        guard UUID(uuidString: requestID) != nil, !email.isEmpty, !ownerID.isEmpty,
+              (32...128).contains(token.count) else {
+            throw PhoneError.message("Die gespeicherte Löschanfrage konnte nicht gelesen werden.")
+        }
+        return self
+    }
+}
+struct CustomerAccountDeletionReceipt: Codable {
+    let status, request_id, message: String
+    let requested_at, complete_by: Int
+    func validated(for attempt: CustomerAccountDeletionAttempt) throws -> Self {
+        guard status == "deletion_requested", request_id == attempt.requestID,
+              requested_at > 0, complete_by >= requested_at, !message.isEmpty else {
+            throw PhoneError.message("Die Löschanfrage wurde noch nicht eindeutig bestätigt. Bitte erneut versuchen.")
+        }
+        return self
+    }
+}
+enum CustomerAccountDeletionError: LocalizedError {
+    case notAccepted(String)
+    var errorDescription: String? {
+        switch self { case .notAccepted(let message): message }
+    }
+}
+enum CustomerAccountDeletionTransport {
+    static func submit(_ attempt: CustomerAccountDeletionAttempt, endpoint: URL, session: URLSession) async throws -> CustomerAccountDeletionReceipt {
+        _ = try attempt.validated()
+        var request = URLRequest(url: endpoint.appendingPathComponent("deletion"))
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer " + attempt.token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["request_id": attempt.requestID, "confirmation": attempt.email])
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw PhoneError.message("Keine Antwort vom Kontodienst.") }
+        guard (200..<300).contains(http.statusCode) else {
+            struct Failure: Decodable {
+                let error: String
+                let deletion_not_accepted: Bool?
+                let request_id: String?
+            }
+            let failure = try? JSONDecoder().decode(Failure.self, from: data)
+            if http.statusCode == 401, failure?.deletion_not_accepted == true, failure?.request_id == attempt.requestID {
+                throw CustomerAccountDeletionError.notAccepted(failure!.error)
+            }
+            throw PhoneError.message(failure?.error ?? "Die Löschanfrage wurde noch nicht bestätigt. Bitte erneut versuchen.")
+        }
+        return try JSONDecoder().decode(CustomerAccountDeletionReceipt.self, from: data).validated(for: attempt)
+    }
+}
+// End account deletion transport.
+
 @MainActor
 final class CustomerAccount: ObservableObject {
     @Published var email = ""
@@ -155,11 +217,19 @@ final class CustomerAccount: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var message = ""
     @Published private(set) var signedIn = false
+    @Published private(set) var accountDeletionPending = false
+    @Published private(set) var accountDeletionReceipt: CustomerAccountDeletionReceipt?
+    private var pendingAccountDeletion: CustomerAccountDeletionAttempt?
+    private let deletionReceiptKey = "fonado.accountDeletion.receipt.v1"
     @Published private(set) var status = ""
     @Published private(set) var company = ""
     @Published private(set) var pictureThumbnail: String?
     @Published private(set) var cloudMemberships: [CloudMembership] = []
     let teamDirectory = TeamDirectory()
+    let addressBook = LDAPAddressBook()
+    private var addressBookResolvesIncoming = false
+    private var addressBookFlagsRevision = UUID()
+    private var addressBookPolling: Task<Void, Never>?
     @Published private(set) var teamContext: TeamContext?
     @Published private(set) var availability: AvailabilitySnapshot?
     @Published private(set) var availabilityMessage = ""
@@ -202,7 +272,7 @@ final class CustomerAccount: ObservableObject {
         UserDefaults.standard.set(created, forKey: key)
         return created
     }()
-    private let endpoint = URL(string: "https://push.dev.fonoo.app/v1/account/")!
+    private let endpoint = URL(string: "https://api.fonado.ai/v1/account/")!
     private var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
@@ -214,6 +284,11 @@ final class CustomerAccount: ObservableObject {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "FonadoAI") + ".customer",
          kSecAttrAccount as String: "session"]
+    }
+    private var deletionKeychain: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "FonadoAI") + ".account-deletion",
+         kSecAttrAccount as String: "pending"]
     }
     #if DEBUG
     private var testCredentialSink: ((Data) throws -> Void)?
@@ -242,6 +317,17 @@ final class CustomerAccount: ObservableObject {
                 token = saved; signedIn = true
             }
         }
+        var deletionQuery = deletionKeychain
+        deletionQuery[kSecReturnData as String] = true
+        var deletionItem: CFTypeRef?
+        if SecItemCopyMatching(deletionQuery as CFDictionary, &deletionItem) == errSecSuccess,
+           let data = deletionItem as? Data,
+           let attempt = try? JSONDecoder().decode(CustomerAccountDeletionAttempt.self, from: data).validated() {
+            pendingAccountDeletion = attempt; accountDeletionPending = true; email = attempt.email
+        }
+        if let data = UserDefaults.standard.data(forKey: deletionReceiptKey) {
+            accountDeletionReceipt = try? JSONDecoder().decode(CustomerAccountDeletionReceipt.self, from: data)
+        }
     }
     func attach(phone: PhoneStore) {
         self.phone = phone
@@ -258,6 +344,9 @@ final class CustomerAccount: ObservableObject {
         phone.resolveTeamContact = { [weak self] number in
             guard let self, self.teamContext?.tenantID == self.activeCloudMembership?.id else { return nil }
             return self.teamDirectory.snapshot?.resolvedContact(number: number)
+        }
+        phone.resolveAddressBookContact = { [weak self] number in
+            await self?.lookupAddressBook(number)
         }
         phoneObservation = phone.objectWillChange.sink { [weak self] in
             guard self?.deferredCloudSetup == true else { return }
@@ -306,6 +395,7 @@ final class CustomerAccount: ObservableObject {
         loginGeneration = UUID(); renewalTask?.cancel(); renewalTask = nil
         clearPresence()
         teamDirectory.setContext(nil)
+        clearAddressBook()
         teamContext = nil; availability = nil; availabilityMessage = ""; teamTenantChoice = nil; teamSessionID = UUID()
         token = value; signedIn = true
         accountLoaded = false
@@ -355,7 +445,7 @@ final class CustomerAccount: ObservableObject {
         try await requestData(path, bodyData: body.map { try JSONEncoder().encode($0) })
     }
     private func requestData<T: Decodable>(_ path: String, bodyData: Data? = nil, cloud: Bool = false, retry: Bool = true) async throws -> T {
-        let base = cloud ? URL(string: "https://push.dev.fonoo.app/v1/cloud/")! : endpoint
+        let base = cloud ? URL(string: "https://api.fonado.ai/v1/cloud/")! : endpoint
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
@@ -381,6 +471,9 @@ final class CustomerAccount: ObservableObject {
             }
             let text = (try? JSONDecoder().decode(Failure.self, from: data).error) ?? "Kontodienst vorübergehend nicht erreichbar."
             if cloud && path == "favorites" && http.statusCode == 409 { throw FavoriteError.serverConflict }
+            if cloud && path.hasPrefix("addressbook/") && [403, 404].contains(http.statusCode) {
+                throw LDAPAddressBookError.unavailable
+            }
             throw PhoneError.message(text)
         }
         return try JSONDecoder().decode(T.self, from: data)
@@ -454,6 +547,7 @@ final class CustomerAccount: ObservableObject {
             cloudMemberships = cloud.tenants
             historyMemberships = Set(cloud.tenants.map(\.id))
             updateTeamContext()
+            updateAddressBookContext()
             await synchronizeCloud()
             updateTeamContext()
             await refreshAvailability()
@@ -462,6 +556,7 @@ final class CustomerAccount: ObservableObject {
         } catch {
             cloudMemberships = []
             updateTeamContext()
+            updateAddressBookContext()
             cloudMessage = "Cloud-Kundenbereich konnte nicht geladen werden. Bitte erneut aktualisieren."
         }
     }
@@ -469,7 +564,7 @@ final class CustomerAccount: ObservableObject {
         #if DEBUG
         if teamPreviewSnapshot != nil { await refreshTeam(); return }
         #endif
-        guard signedIn else { return }
+        guard signedIn, !accountDeletionPending else { return }
         await perform { try await loadSummary() }
     }
     private func enrollDeviceIfReady() async {
@@ -477,7 +572,7 @@ final class CustomerAccount: ObservableObject {
         pushStatus = "Erreichbar, solange Fonado läuft und dein Mac wach ist."
         return
         #else
-        guard signedIn, !token.isEmpty else { return }
+        guard signedIn, !token.isEmpty, !accountDeletionPending else { return }
         if let phone, let selection = UserDefaults.standard.dictionary(forKey: cloudSelectionKey) as? [String: String],
            selection["endpoint_id"] == phone.account.username {
             await enrollCloudPush(selection, phone: phone)
@@ -554,13 +649,95 @@ final class CustomerAccount: ObservableObject {
         teamContext = context
     }
 
+    private var addressBookTenant: CloudMembership? {
+        guard signedIn, !accountDeletionPending, !accountID.isEmpty else { return nil }
+        return activeCloudMembership ?? (cloudMemberships.count == 1 ? cloudMemberships.first : nil)
+    }
+
+    private func clearAddressBook() {
+        addressBookResolvesIncoming = false
+        addressBook.setContext(nil, enabled: false, configured: false)
+    }
+
+    private func updateAddressBookContext() {
+        guard let tenant = addressBookTenant else { clearAddressBook(); return }
+        let context = addressBook.context.flatMap {
+            $0.tenantID == tenant.id && $0.accountID == accountID ? $0 : nil
+        } ?? TeamContext(tenantID: tenant.id, accountID: accountID, sessionID: UUID())
+        applyAddressBookFlags(tenant.addressbook, context: context)
+    }
+
+    private func applyAddressBookFlags(_ flags: CloudMembership.AddressBook?, context: TeamContext) {
+        addressBookFlagsRevision = UUID()
+        let enabled = flags?.enabled == true
+        let configured = flags?.configured == true
+        addressBookResolvesIncoming = enabled && configured && flags?.resolve_incoming == true
+        addressBook.setContext(context, enabled: enabled, configured: configured)
+    }
+
+    private func refreshAddressBookStatus() async {
+        guard let context = addressBook.context, addressBookTenant?.id == context.tenantID else { return }
+        let flagsRevision = addressBookFlagsRevision
+        struct Status: Decodable {
+            let tenant_id: String
+            let enabled, configured, resolve_incoming: Bool
+        }
+        do {
+            let result: Status = try await requestData("addressbook/status",
+                bodyData: JSONEncoder().encode(["tenant_id": context.tenantID]), cloud: true)
+            guard !Task.isCancelled, addressBook.context == context, addressBookFlagsRevision == flagsRevision,
+                  addressBookTenant?.id == context.tenantID,
+                  result.tenant_id == context.tenantID else { return }
+            applyAddressBookFlags(.init(enabled: result.enabled, configured: result.configured,
+                                        resolve_incoming: result.resolve_incoming), context: context)
+        } catch LDAPAddressBookError.unavailable {
+            guard !Task.isCancelled, addressBook.context == context, addressBookFlagsRevision == flagsRevision else { return }
+            applyAddressBookFlags(nil, context: context)
+        } catch { /* A temporary connection failure does not invalidate membership. */ }
+    }
+
+    func searchAddressBook(_ query: String) async {
+        guard let context = addressBook.context, addressBookTenant?.id == context.tenantID else { return }
+        await addressBook.search(query: query) { term in
+            let body = try JSONEncoder().encode(["tenant_id": context.tenantID, "query": term])
+            let result: LDAPSearchResult = try await requestData("addressbook/search", bodyData: body, cloud: true)
+            guard addressBook.context == context, addressBookTenant?.id == context.tenantID else {
+                throw CancellationError()
+            }
+            return result
+        }
+    }
+
+    private func lookupAddressBook(_ number: String) async -> Contact? {
+        guard addressBookResolvesIncoming, let context = addressBook.context,
+              addressBookTenant?.id == context.tenantID, activeCloudMembership?.id == context.tenantID else { return nil }
+        struct Result: Decodable { let tenant_id: String; let contact: LDAPContact? }
+        do {
+            let body = try JSONEncoder().encode(["tenant_id": context.tenantID, "number": number])
+            let result: Result = try await requestData("addressbook/lookup", bodyData: body, cloud: true)
+            guard !Task.isCancelled, addressBookResolvesIncoming, addressBook.context == context,
+                  addressBookTenant?.id == context.tenantID, activeCloudMembership?.id == context.tenantID,
+                  result.tenant_id == context.tenantID, let contact = result.contact,
+                  !contact.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return Contact(id: "ldap:" + contact.id, name: contact.cardName,
+                           role: contact.cardCompany ?? "Adressbuch", number: number)
+        } catch { return nil }
+    }
+
     func setPresenceForeground(_ active: Bool) {
         if active { phone?.onFavoritesRefresh?() }
         guard presenceForeground != active else { return }
         presenceForeground = active
         presencePolling?.cancel(); presencePolling = nil
+        addressBookPolling?.cancel(); addressBookPolling = nil
         clearPresence()
         guard active else { return }
+        addressBookPolling = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshAddressBookStatus()
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
         presencePolling = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 if let self, self.signedIn, self.accountLoaded, self.presenceForeground {
@@ -635,8 +812,9 @@ final class CustomerAccount: ObservableObject {
                 presenceContactsLoaded = true
             }
             var names: [String:String] = [:]
+            let contactMatches = DeviceContact.resolvedContacts(in: presenceContacts.contacts, numbers: numbers)
             for number in numbers {
-                if let match = DeviceContact.resolvedContact(in:presenceContacts.contacts, number:number) {
+                if let match = contactMatches[number] {
                     names[number] = match.name
                 } else if let favorites = phone?.favorites {
                     let matches = favorites.filter { DeviceContact(id:$0.id,name:$0.name,numbers:[.init(id:$0.id,label:$0.role,value:$0.number)]).containsPhoneNumber(number) }
@@ -888,6 +1066,7 @@ final class CustomerAccount: ObservableObject {
                 // Company changes invalidate every old row/detail before another call can start.
                 teamTenantChoice = membership.id
                 updateTeamContext()
+                updateAddressBookContext()
                 await enrollDeviceIfReady()
                 guard signedIn, accountID == owner, token == login else { throw CancellationError() }
                 cloudMessage = ""
@@ -909,6 +1088,7 @@ final class CustomerAccount: ObservableObject {
         passwordConfigured = false; passwordManaged = false; password = ""; passwordConfirmation = ""
         clearPresence()
         teamDirectory.setContext(nil)
+        clearAddressBook()
         teamContext = nil; availability = nil; availabilityMessage = ""; teamTenantChoice = nil; teamSessionID = UUID()
         deferredCloudSetup = false
         configuringTenantID = nil
@@ -933,6 +1113,76 @@ final class CustomerAccount: ObservableObject {
             let _: [String: String] = try await request("logout", body: ["device_id": deviceID])
         }
     }
+    func requestAccountDeletion(confirmation: String) async {
+        await perform {
+            guard phone?.busy != true else { throw PhoneError.message("Bitte zuerst das Gespräch beenden.") }
+            let attempt: CustomerAccountDeletionAttempt
+            if let saved = pendingAccountDeletion {
+                attempt = saved
+            } else {
+                guard signedIn, accountLoaded, !accountID.isEmpty,
+                      confirmation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == email.lowercased() else {
+                    throw PhoneError.message("Bitte bestätige die E-Mail-Adresse deines angemeldeten Kontos.")
+                }
+                attempt = try CustomerAccountDeletionAttempt(requestID: UUID().uuidString.lowercased(),
+                    email: email.lowercased(), ownerID: accountID, token: token).validated()
+                let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(attempt),
+                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+                var result = SecItemUpdate(deletionKeychain as CFDictionary, attributes as CFDictionary)
+                if result == errSecItemNotFound {
+                    result = SecItemAdd(deletionKeychain.merging(attributes) { _, new in new } as CFDictionary, nil)
+                }
+                guard result == errSecSuccess else { throw PhoneError.message("Die Löschanfrage konnte nicht sicher gespeichert werden. Bitte das iPhone entsperren und erneut versuchen.") }
+                pendingAccountDeletion = attempt; accountDeletionPending = true
+                clearAddressBook()
+            }
+            phone?.cancelCloudRegistrationIntent()
+            try? phone?.unregister()
+            let receipt: CustomerAccountDeletionReceipt
+            do {
+                receipt = try await CustomerAccountDeletionTransport.submit(attempt, endpoint: endpoint, session: session)
+            } catch CustomerAccountDeletionError.notAccepted(let reason) {
+                // Only the server's ID-bound proof of no accepted request permits
+                // discarding the retry credential and asking for a fresh login.
+                let result = SecItemDelete(deletionKeychain as CFDictionary)
+                guard result == errSecSuccess || result == errSecItemNotFound else {
+                    throw PhoneError.message("Bitte das iPhone entsperren und die Löschanfrage erneut prüfen.")
+                }
+                pendingAccountDeletion = nil; accountDeletionPending = false
+                clearSession()
+                do { try phone?.forgetAccount() }
+                catch { throw PhoneError.message(reason + " Lokale Anmeldung konnte noch nicht vollständig entfernt werden: " + error.localizedDescription) }
+                throw PhoneError.message("Deine Löschanfrage wurde nicht angenommen. " + reason + " Bitte melde dich erneut an und bestätige die Löschung noch einmal.")
+            }
+            // Persist the receipt before removing the retry credential. A crash at
+            // either side of this point can recover the same accepted request.
+            UserDefaults.standard.set(try JSONEncoder().encode(receipt), forKey: deletionReceiptKey)
+            accountDeletionReceipt = receipt
+            clearSession()
+            var cleanupError: Error?
+            do { try phone?.removeDeletedCustomerData(owner: attempt.ownerID) } catch { cleanupError = error }
+            let sessionResult = SecItemDelete(keychain as CFDictionary)
+            if sessionResult != errSecSuccess && sessionResult != errSecItemNotFound {
+                cleanupError = PhoneError.message("Die lokale Anmeldung konnte noch nicht aus dem Schlüsselbund entfernt werden.")
+            }
+            if cleanupError == nil {
+                let result = SecItemDelete(deletionKeychain as CFDictionary)
+                if result == errSecSuccess || result == errSecItemNotFound {
+                    pendingAccountDeletion = nil; accountDeletionPending = false
+                } else {
+                    cleanupError = PhoneError.message("Die lokale Löschbestätigung konnte noch nicht bereinigt werden.")
+                }
+            }
+            if let cleanupError {
+                message = "Deine Löschanfrage ist eingegangen. Lokale Bereinigung erneut versuchen: " + cleanupError.localizedDescription
+            }
+        }
+    }
+    func dismissAccountDeletionReceipt() {
+        guard !accountDeletionPending else { return }
+        accountDeletionReceipt = nil
+        UserDefaults.standard.removeObject(forKey: deletionReceiptKey)
+    }
 }
 
 #if os(iOS)
@@ -940,7 +1190,8 @@ struct CustomerEntryView: View {
     @EnvironmentObject private var phone: PhoneStore
     @EnvironmentObject private var customer: CustomerAccount
     var body: some View {
-        if phone.hasSavedPassword || customer.signedIn && !customer.cloudMemberships.isEmpty { RootView() }
+        if customer.accountDeletionPending { NavigationStack { CustomerAccountView() } }
+        else if phone.hasSavedPassword || customer.signedIn && !customer.cloudMemberships.isEmpty { RootView() }
         else { NavigationStack { CustomerAccountView() } }
     }
 }
@@ -954,10 +1205,27 @@ struct CustomerAccountView: View {
         Form {
             Section {
                 FonadoWordmark()
-                Text(customer.signedIn ? "Dein Konto" : "Willkommen bei Fonado").font(FonadoStyle.font(.title2, weight: .bold))
-                Text(customer.signedIn ? customer.email : "Erstelle dein Konto oder melde dich mit deiner E-Mail-Adresse an.").foregroundStyle(.secondary)
+                Text(customer.accountDeletionPending || customer.accountDeletionReceipt != nil ? "Deine Kontolöschung" : customer.signedIn ? "Dein Konto" : "Willkommen bei Fonado").font(FonadoStyle.font(.title2, weight: .bold))
+                if customer.accountDeletionPending || customer.signedIn {
+                    Text(customer.email).foregroundStyle(.secondary)
+                } else if customer.accountDeletionReceipt == nil {
+                    Text("Erstelle dein Konto oder melde dich mit deiner E-Mail-Adresse an.").foregroundStyle(.secondary)
+                }
             }
-            if !customer.signedIn {
+            if let receipt = customer.accountDeletionReceipt {
+                AccountDeletionReceiptSection(receipt: receipt)
+                if !customer.accountDeletionPending {
+                    Section { Button("Bestätigung schließen") { customer.dismissAccountDeletionReceipt() } }
+                }
+            }
+            if customer.accountDeletionPending {
+                Section("Löschanfrage bestätigen") {
+                    Text(customer.accountDeletionReceipt == nil
+                         ? "Deine Anfrage wurde noch nicht eindeutig bestätigt. Prüfe den Eingang erneut. Dabei wird dieselbe Anfrage verwendet."
+                         : "Die Anfrage ist eingegangen. Die lokale Bereinigung muss noch abgeschlossen werden.")
+                    Button("Erneut versuchen") { Task { await customer.requestAccountDeletion(confirmation: "") } }
+                }
+            } else if !customer.signedIn && customer.accountDeletionReceipt == nil {
                 Section("E-Mail-Adresse") {
                     TextField("name@firma.at", text: $customer.email).keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button(customer.challenge.isEmpty ? "Bestätigungscode senden" : "Neuen Code senden") { Task { await customer.sendCode() } }.disabled(customer.email.isEmpty)
@@ -976,11 +1244,11 @@ struct CustomerAccountView: View {
                         Text("Für Konten, zu denen du ein Passwort erhalten hast.").font(FonadoStyle.font(.footnote))
                     }
                 }
-            } else {
+            } else if customer.signedIn {
                 Section("Dein Profilbild") {
                     HStack(spacing: 16) {
                         ProfilePortrait(thumbnail: customer.pictureThumbnail, initials: String(customer.email.prefix(1)).uppercased(), size: 64)
-                        Link("Profilbild auswählen oder ändern", destination: URL(string: "https://dev.fonoo.app/kunden/?section=profile")!)
+                        Link("Profilbild auswählen oder ändern", destination: URL(string: "https://app.fonado.ai/kunden/?section=profile")!)
                     }
                     Text("Im Kundenbereich kannst du dein Foto hochladen, vergrößern und zuschneiden.").font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
                 }
@@ -1024,7 +1292,7 @@ struct CustomerAccountView: View {
                         Text("Lege deine Firma im Kundenbereich an oder nimm dort eine Einladung an. Verwende dieselbe E-Mail-Adresse wie hier.")
                     }
                     if !customer.cloudMessage.isEmpty { Text(customer.cloudMessage).font(FonadoStyle.font(.footnote)) }
-                    Link("Firma und Benutzer verwalten", destination: URL(string: "https://dev.fonoo.app/kunden/")!)
+                    Link("Firma und Benutzer verwalten", destination: URL(string: "https://app.fonado.ai/kunden/")!)
                     Button("Status aktualisieren") { Task { await customer.refresh() } }
                 }
                 Section("Erreichbarkeit") { Text(customer.pushStatus).font(FonadoStyle.font(.subheadline)) }
@@ -1034,6 +1302,14 @@ struct CustomerAccountView: View {
                 Section {
                     Button("Vom Fonado-Konto abmelden") { Task { await customer.signOut() } }
                 } footer: { Text("Die Telefonie wird auf diesem iPhone abgemeldet. Deine Firma und Benutzer bleiben bestehen.") }
+                Section {
+                    NavigationLink { CustomerAccountDeletionView() } label: {
+                        Label("Konto löschen", systemImage: "person.crop.circle.badge.minus").foregroundStyle(.red)
+                    }
+                }
+            }
+            Section("Datenschutz") {
+                Link("Datenschutzerklärung", destination: URL(string: "https://fonado.ai/datenschutz/")!)
             }
             if customer.busy { ProgressView("Bitte warten …") }
             if !customer.message.isEmpty { Section { Text(customer.message).font(FonadoStyle.font(.callout)).accessibilityLabel(customer.message) } }
@@ -1044,6 +1320,69 @@ struct CustomerAccountView: View {
         .task { await customer.refresh() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await customer.refresh() } } }
         .onDisappear { customer.password = "" }
+    }
+}
+
+private struct AccountDeletionReceiptSection: View {
+    let receipt: CustomerAccountDeletionReceipt
+    var body: some View {
+        Section("Löschanfrage eingegangen") {
+            Label("Deine Anfrage ist gespeichert", systemImage: "checkmark.circle")
+            Text(receipt.message)
+            LabeledContent("Bearbeitung bis", value: Date(timeIntervalSince1970: TimeInterval(receipt.complete_by)).formatted(date: .abbreviated, time: .omitted))
+            Text("Anfragenummer: \(receipt.request_id)").font(FonadoStyle.font(.footnote)).textSelection(.enabled)
+        }
+    }
+}
+
+struct CustomerAccountDeletionView: View {
+    @EnvironmentObject private var phone: PhoneStore
+    @EnvironmentObject private var customer: CustomerAccount
+    @State private var confirmation = ""
+    @State private var showConfirmation = false
+    private var canSubmit: Bool {
+        !customer.busy && !phone.busy && !customer.accountDeletionPending
+            && confirmation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == customer.email.lowercased()
+            && !customer.email.isEmpty
+    }
+    var body: some View {
+        Form {
+            if let receipt = customer.accountDeletionReceipt {
+                AccountDeletionReceiptSection(receipt: receipt)
+            } else {
+                Section("Dein persönliches Fonado-Konto") {
+                    Text(customer.email)
+                    Text("Mit deiner Anfrage werden dein persönliches Konto und die zugehörigen personenbezogenen Daten zur Löschung vorgemerkt. Dein Zugang wird nach Eingang gesperrt und du wirst abgemeldet.")
+                    Text("Wir bearbeiten die Löschung innerhalb von 30 Tagen. Du erhältst eine Bestätigung an deine E-Mail-Adresse, sobald die Bearbeitung abgeschlossen ist.")
+                }
+                Section("Firmendaten und Verträge") {
+                    Text("Gemeinsam genutzte Firmendaten und Verträge werden durch diese Anfrage nicht gelöscht oder gekündigt. Daten, die wir aufgrund gesetzlicher Pflichten aufbewahren müssen, bleiben nur für diesen Zweck erhalten.")
+                    Text("Wenn du eine Firma verwaltest, stimmen wir die Übergabe oder Schließung mit dir ab. Die Anfrage betrifft dein persönliches Konto und löscht keine Konten anderer Personen.")
+                }
+                Section("Löschung bestätigen") {
+                    Text("Gib zur Bestätigung die E-Mail-Adresse deines angemeldeten Kontos ein.")
+                    TextField("E-Mail-Adresse", text: $confirmation)
+                        .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if phone.busy { Text("Bitte zuerst das Gespräch beenden.").foregroundStyle(.secondary) }
+                    Button("Kontolöschung beantragen", role: .destructive) { showConfirmation = true }
+                        .disabled(!canSubmit)
+                }
+            }
+            if customer.busy { Section { ProgressView("Anfrage wird übermittelt …") } }
+            if !customer.message.isEmpty { Section { Text(customer.message) } }
+            Section { Link("Datenschutzerklärung", destination: URL(string: "https://fonado.ai/datenschutz/")!) }
+        }
+        .disabled(customer.busy)
+        .scrollContentBackground(.hidden).background(FonadoStyle.background)
+        .navigationTitle("Konto löschen").navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Löschung deines Fonado-Kontos beantragen?", isPresented: $showConfirmation, titleVisibility: .visible) {
+            Button("Kontolöschung verbindlich beantragen", role: .destructive) {
+                Task { await customer.requestAccountDeletion(confirmation: confirmation) }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Dein Zugang wird gesperrt. Die Anfrage betrifft \(customer.email). Firmenverträge bleiben bestehen.")
+        }
     }
 }
 

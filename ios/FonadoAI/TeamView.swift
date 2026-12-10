@@ -598,7 +598,7 @@ struct AvailabilityView: View {
                     }
                 }
             }
-            Link("Zeitpläne und Rufteams im Kundenbereich",destination:URL(string:"https://dev.fonoo.app/kunden/?tenant_id="+snapshot.tenantID+"&section=availability")!)
+            Link("Zeitpläne und Rufteams im Kundenbereich",destination:URL(string:"https://app.fonado.ai/kunden/?tenant_id="+snapshot.tenantID+"&section=availability")!)
         }.onAppear { if let presence = snapshot.settings.presence { state=presence.state; description=presence.description } }
     }
 }

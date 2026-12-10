@@ -54,3 +54,9 @@ Das Xcode-Projekt, Target, Scheme und der Quellordner heißen **FonadoAI**; sich
 Die App und die Wortmarke heißen **Fonado**. Die Wortmarke verwendet die gelieferten Symbol- und Buchstabenkonturen ohne den bisherigen Namenszusatz. Das App-Icon bleibt unverändert. Die lokal mitgelieferten Manrope-Schriften skalieren mit Dynamic Type. Hell-/Dunkelmodus verwenden eine adaptive Palette; grüne Aktionsflächen haben anthrazitfarbenen Text. Die Schriftlizenz liegt unter `ios/FonadoAI/Fonts/OFL.txt`.
 
 Build **0.1.0 (2)** enthält die Wortmarke **Fonado** ohne Namenszusatz. Die Domain `fonado.ai`, Bundle-ID und technischen Modulnamen bleiben erhalten.
+
+## TestFlight-Vorbereitung 9. November 2026
+
+Build **0.1.0 (3)** übernimmt die Verbesserungen bei Kontaktsuche und Kontaktladen. Datenschutzinformationen sind direkt in der App erreichbar. Unter dem angemeldeten Konto lässt sich die Kontolöschung nach ausdrücklicher Bestätigung anfordern. Nach Annahme meldet die App das Konto ab und entfernt dessen lokale SIP-Zugangsdaten und persönliche Favoritencaches. Die vollständige serverseitige Löschung wird manuell innerhalb von 30 Tagen bearbeitet; gesetzlich aufzubewahrende Daten bleiben ausgenommen. Die Bestätigung eines angenommenen Auftrags bleibt auch bei einem Fehler der lokalen Bereinigung sichtbar.
+
+Das lokale Archiv und der App-Store-Export werden separat vorbereitet. Dieser Quellstand und ein lokaler Export bestätigen weder einen Upload zu TestFlight noch eine Freigabe im App Store. Die Löschfunktion setzt den passenden Kontolöschungs-Endpunkt auf dem Server voraus.

@@ -560,8 +560,10 @@ final class CallManager: ObservableObject {
             lookupTask?.cancel()
             lookupTask = Task { [weak self] in
                 guard let self, let found = await resolveContact?(event.number), !Task.isCancelled,
-                      call?.id == event.id else { return }
-                call?.original = Contact(id: found.id, name: found.name, role: found.role, number: event.number)
+                      call?.id == event.id, call?.phase != .ending else { return }
+                let resolved = Contact(id: found.id, name: found.name, role: found.role, number: event.number)
+                call?.original = resolved
+                incomingCalls?.updateResolvedContact(resolved, sipID: event.id)
             }
             diagnostics.record("Eingehender Anruf")
             return

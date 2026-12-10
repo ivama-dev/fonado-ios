@@ -217,6 +217,23 @@ struct IncomingCallChecks {
         }
         do {
             let f = IncomingFixture()
+            f.reporter.automatic = false
+            f.push(); f.sip(.incoming)
+            let resolved = Contact(id: "ldap:anna", name: "Anna Berger", role: "Beispiel", number: "500")
+            f.coordinator.updateResolvedContact(resolved, sipID: UUID())
+            f.coordinator.updateResolvedContact(resolved, sipID: f.sipID)
+            precondition(f.reporter.reportedContacts[0] == nil && f.reporter.updatedContacts.map(\.name) == ["Test"],
+                         "Caller resolution cannot delay the initial report or update an unreported call")
+            f.reporter.completions.removeFirst()(true)
+            precondition(f.reporter.reports == [f.uuid] && f.reporter.updated.last == f.uuid &&
+                         f.reporter.updatedContacts.last == resolved, "Use the existing system UUID for the resolved caller")
+            let count = f.reporter.updated.count
+            f.sip(.ended)
+            f.coordinator.updateResolvedContact(resolved, sipID: f.sipID)
+            precondition(f.reporter.updated.count == count, "Do not update a finished call")
+        }
+        do {
+            let f = IncomingFixture()
             f.coordinator.canReceive = { false }
             f.push()
             precondition(f.restored == 0 && f.reporter.ends == [f.uuid] && !f.coordinator.busy)

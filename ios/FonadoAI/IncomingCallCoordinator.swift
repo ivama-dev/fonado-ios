@@ -191,6 +191,12 @@ final class IncomingCallCoordinator {
     func requestEnd() { if let id = systemID { reporter.requestEnd(id: id) } }
     func requestMute(_ muted: Bool) { if let id = systemID { reporter.requestMute(id: id, muted: muted) } }
 
+    func updateResolvedContact(_ contact: Contact, sipID: UUID) {
+        guard let current = pending, current.sipID == sipID else { return }
+        pending?.contact = contact
+        if current.reported { reporter.update(id: current.uuid, contact: contact) }
+    }
+
     func answer(id: UUID, completion: @escaping (Bool) -> Void) {
         expire()
         guard pending?.uuid == id, pending?.answer == nil, pending?.accepting == false,
@@ -220,14 +226,21 @@ final class IncomingCallCoordinator {
 
     private func reportCurrent(contact: Contact? = nil, completion: @escaping () -> Void) {
         guard let current = pending else { completion(); return }
+        let reportedContact = contact ?? current.contact
         reporting.insert(current.uuid)
-        reporter.report(id: current.uuid, contact: contact ?? current.contact) { [weak self] success in
+        reporter.report(id: current.uuid, contact: reportedContact) { [weak self] success in
             guard let self else { completion(); return }
             reporting.remove(current.uuid)
             if let reason = deferredEnds.removeValue(forKey: current.uuid) {
                 if success { reporter.end(id: current.uuid, reason: reason) }
             } else if pending?.uuid == current.uuid {
-                if success { pending?.reported = true; acceptIfReady() }
+                if success {
+                    pending?.reported = true
+                    if let latest = pending?.contact, latest != reportedContact {
+                        reporter.update(id: current.uuid, contact: latest)
+                    }
+                    acceptIfReady()
+                }
                 else { finish(reason: .failed, terminateSIP: true) }
             }
             completion()

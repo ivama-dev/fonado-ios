@@ -26,6 +26,18 @@ struct ContactSearchChecks {
         precondition(!person.matches("Berger"))
         precondition(person.callContact(for: office).number == office.value)
         precondition(person.callContact(for: mobile).id != person.callContact(for: office).id)
-        print("PASS: case/diacritic search, formatted numbers, multiple numbers and selection identity")
+        let duplicateLabel = DeviceContact(id: person.id, name: person.name, numbers: [mobile, mobile, office])
+        let queries: Set<String> = [mobile.value, "00436641234567", "06641234567", office.value, "500", "", "+436641234568"]
+        for addressBook in [[person], [duplicateLabel], [person, duplicate], [person, person], []] {
+            let batch = DeviceContact.resolvedContacts(in: addressBook, numbers: queries)
+            for number in queries {
+                let individual = DeviceContact.resolvedContact(in: addressBook, number: number)
+                precondition(batch[number]?.id == individual?.id)
+                precondition(batch[number]?.name == individual?.name)
+                precondition(batch[number]?.number == individual?.number)
+            }
+        }
+        precondition(DeviceContact.resolvedContacts(in: [person], numbers: []).isEmpty)
+        print("PASS: contact search, exact and ambiguous matching, batch lookup equivalence, multiple labels and selection identity")
     }
 }

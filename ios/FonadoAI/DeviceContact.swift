@@ -48,6 +48,34 @@ struct DeviceContact: Identifiable, Equatable, Sendable {
         return match
     }
 
+    /// Resolve a presence snapshot in one address-book pass, preserving ambiguity rules.
+    static func resolvedContacts(in contacts: [DeviceContact], numbers: Set<String>) -> [String: Contact] {
+        let targets = Dictionary(grouping: numbers, by: normalizedPhoneNumber)
+            .filter { !$0.key.isEmpty }
+        guard !targets.isEmpty else { return [:] }
+        var matches: [String: Contact] = [:]
+        var ambiguous: Set<String> = []
+        for person in contacts {
+            var seen: Set<String> = []
+            for phone in person.numbers {
+                let number = normalizedPhoneNumber(phone.value)
+                guard targets[number] != nil, seen.insert(number).inserted else { continue }
+                // Multiple labels for one person's number are still one contact.
+                if matches[number] == nil {
+                    matches[number] = person.callContact(for: phone)
+                } else {
+                    ambiguous.insert(number)
+                }
+            }
+        }
+        var resolved: [String: Contact] = [:]
+        for (number, originals) in targets where !ambiguous.contains(number) {
+            guard let contact = matches[number] else { continue }
+            for original in originals { resolved[original] = contact }
+        }
+        return resolved
+    }
+
     func callContact(for number: DevicePhoneNumber) -> Contact {
         Contact(id: "device:\(id):\(number.id)", name: name, role: number.label, number: number.value)
     }

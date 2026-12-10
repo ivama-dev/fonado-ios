@@ -908,6 +908,9 @@ struct SettingsView: View {
                     Text("Mit aktiviertem Cloud-Push erreichen dich Anrufe auch bei geschlossener App. Die letzten 100 abgeschlossenen Anrufe und deine Favoriten bleiben lokal auf diesem iPhone gespeichert.")
                         .font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
                 }
+                Section("Datenschutz") {
+                    Link("Datenschutzerklärung", destination: URL(string: "https://fonado.ai/datenschutz/")!)
+                }
             }.scrollContentBackground(.hidden).background(FonadoStyle.background)
                 .navigationTitle("Fonado").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }

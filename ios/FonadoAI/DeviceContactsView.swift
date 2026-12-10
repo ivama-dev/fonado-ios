@@ -48,6 +48,7 @@ struct DeviceContactsContent: View {
 
     private var contactList: some View {
         List {
+            AddressBookEntry(directory: customer.addressBook)
             TeamAddressBookSection(directory: customer.teamDirectory, query: query)
             if !directory.canRead { accessView }
             else {

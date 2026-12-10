@@ -8,13 +8,28 @@ root = Path(__file__).resolve().parents[1]
 if not (root / 'Shared').is_dir(): root = root.parent
 sources = root / 'Shared' if (root / 'Shared').is_dir() else root / 'ios/FonadoAI'
 phone = (sources / 'PhoneStore.swift').read_text()
+forget = phone[phone.index('    func unregister() throws'):phone.index('    /// Called only after the server accepts')]
+cleanup = phone[phone.index('    /// Called only after the server accepts'):phone.index('    /// Capture the pre-upgrade account')]
 methods = phone[phone.index('    /// Capture the pre-upgrade account'):].rsplit('}', 1)[0]
 customer = (sources / 'CustomerAccount.swift').read_text()
 worker = customer[customer.index('@MainActor\nprivate final class CloudFavoritesSync'):customer.index('/// Shared by the iPhone and Mac targets through CustomerAccount.swift.')]
 stub = r'''
 import Foundation
 import Combine
-@MainActor final class NoticeManager { var notice = ""; func show(_ value: String) { notice = value } }
+struct SIPAccount { var username = "" }
+enum PhoneError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { if case .message(let message) = self { return message }; return nil }
+}
+@MainActor final class CleanupAccountStore {
+    var deletionAttempted = false, fail = false
+    func delete() throws { deletionAttempted = true; if fail { throw PhoneError.message("Injected keychain failure") } }
+}
+@MainActor final class NoticeManager {
+    var notice = "", unregisterFails = false, unregisterAttempted = false
+    func show(_ value: String) { notice = value }
+    func unregister() throws { unregisterAttempted = true; if unregisterFails { throw PhoneError.message("Injected unregister failure") } }
+}
 @MainActor final class PhoneStore {
     var favoriteLibrary: FavoriteLibrary = .empty
     var favoriteSyncStatus = ""
@@ -37,6 +52,14 @@ import Combine
     private var legacyFavoritesStore: FavoritesStore
     private var favoritesDefaults: UserDefaults
     let manager = NoticeManager()
+    let accountStore = CleanupAccountStore()
+    var account = SIPAccount(username: "saved"), hasSavedPassword = true, hasSavedTURNPassword = true
+    var wakeTask: Task<Void, Never>?, wakePush: String?
+    var automaticRegistration = true, cloudPushEnabled = true, registrationIntentCancelled = false
+    func cancelCloudRegistrationIntent() { registrationIntentCancelled = true }
+    func setAutomaticRegistration(_ enabled: Bool) { automaticRegistration = enabled }
+    func disableCloudPush() { cloudPushEnabled = false }
+    var onPushPreferenceChanged: () -> Void = {}
     init(_ directory: URL, defaults: UserDefaults) {
         favoritePersistence = FavoriteLibraryStore(directory: directory.appendingPathComponent("groups"))
         legacyFavoritesStore = FavoritesStore(url: directory.appendingPathComponent("favorites.json"))
@@ -205,6 +228,77 @@ private extension CloudFavoritesSync {
         unknown.clearFavoriteContext(); unknown.selectFavoriteOwner("another-user", importLegacy: true)
         assert(unknown.favorites.isEmpty)
         print("PASS: unknown legacy owner never migrates after a later login; explicit adoption stays personal")
+        let cleanupFolder = root.appendingPathComponent("deletion")
+        let cleanupDefaults = UserDefaults(suiteName: suite + ".deletion")!
+        defer { cleanupDefaults.removePersistentDomain(forName: suite + ".deletion") }
+        cleanupDefaults.set("delete-a", forKey: "fonado.favorites.legacyOwner")
+        let cleanupPhone = PhoneStore(cleanupFolder, defaults: cleanupDefaults)
+        let cleanupLegacy = FavoritesStore(url: cleanupFolder.appendingPathComponent("favorites.json"))
+        try cleanupLegacy.save([contact])
+        cleanupPhone.selectFavoriteOwner("delete-a", importLegacy: true)
+        let cleanupStore = FavoriteLibraryStore(directory: cleanupFolder.appendingPathComponent("groups"))
+        try cleanupStore.save(FavoriteLibraryState(owner: "keep-b"))
+        let otherBefore = try Data(contentsOf: cleanupStore.url(owner: "keep-b"))
+        cleanupPhone.manager.unregisterFails = true
+        try cleanupPhone.removeDeletedCustomerData(owner: "delete-a")
+        assert(cleanupPhone.manager.unregisterAttempted && cleanupPhone.accountStore.deletionAttempted)
+        assert(cleanupPhone.registrationIntentCancelled && !cleanupPhone.automaticRegistration && !cleanupPhone.cloudPushEnabled)
+        assert(cleanupPhone.account.username.isEmpty && !cleanupPhone.hasSavedPassword && !cleanupPhone.hasSavedTURNPassword && cleanupPhone.favorites.isEmpty)
+        assert(!FileManager.default.fileExists(atPath: cleanupStore.url(owner: "delete-a").path))
+        assert(!FileManager.default.fileExists(atPath: cleanupLegacy.url.path))
+        assert(cleanupDefaults.object(forKey: "fonado.favorites.legacyOwner") == nil)
+        let otherAfter = try Data(contentsOf: cleanupStore.url(owner: "keep-b")); assert(otherAfter == otherBefore)
+        try cleanupPhone.removeDeletedCustomerData(owner: "delete-a")
+        print("PASS: accepted deletion clears local credentials and only that owner's favorites despite unregister failure; missing files remain idempotent")
+
+        cleanupDefaults.set("keep-b", forKey: "fonado.favorites.legacyOwner")
+        try cleanupLegacy.save([contact])
+        let retainedLegacy = try Data(contentsOf: cleanupLegacy.url)
+        let failedCleanupPhone = PhoneStore(cleanupFolder, defaults: cleanupDefaults)
+        failedCleanupPhone.selectFavoriteOwner("delete-c")
+        failedCleanupPhone.createFavoriteGroup("Remove me")
+        failedCleanupPhone.accountStore.fail = true
+        do {
+            try failedCleanupPhone.removeDeletedCustomerData(owner: "delete-c")
+            assertionFailure("Keychain deletion failure must be surfaced")
+        } catch { assert(error.localizedDescription.contains("Injected keychain failure")) }
+        assert(failedCleanupPhone.account.username.isEmpty && failedCleanupPhone.favorites.isEmpty && !failedCleanupPhone.hasSavedPassword && !failedCleanupPhone.hasSavedTURNPassword)
+        assert(!FileManager.default.fileExists(atPath: cleanupStore.url(owner: "delete-c").path))
+        let legacyAfter = try Data(contentsOf: cleanupLegacy.url); assert(legacyAfter == retainedLegacy)
+        assert(cleanupDefaults.string(forKey: "fonado.favorites.legacyOwner") == "keep-b")
+        print("PASS: keychain failure is reported after other cleanup, signed-out state stays clear and another owner's legacy favorites remain intact")
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: cleanupLegacy.url.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: cleanupLegacy.url.path) }
+        let blockedCleanupPhone = PhoneStore(cleanupFolder, defaults: cleanupDefaults)
+        blockedCleanupPhone.selectFavoriteOwner("keep-b")
+        do {
+            try blockedCleanupPhone.removeDeletedCustomerData(owner: "keep-b")
+            assertionFailure("Legacy file deletion failure must be surfaced")
+        } catch { assert(error.localizedDescription.contains("Lokale Kontodaten")) }
+        assert(blockedCleanupPhone.accountStore.deletionAttempted && blockedCleanupPhone.account.username.isEmpty)
+        assert(blockedCleanupPhone.favorites.isEmpty && !blockedCleanupPhone.automaticRegistration)
+        assert(!FileManager.default.fileExists(atPath: cleanupStore.url(owner: "keep-b").path))
+        assert(cleanupDefaults.string(forKey: "fonado.favorites.legacyOwner") == "keep-b")
+        assert(FileManager.default.fileExists(atPath: cleanupLegacy.url.path))
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: cleanupLegacy.url.path)
+        print("PASS: filesystem cleanup failure is reported, other removals continue, and failed legacy deletion retains its owner marker")
+        let forgetFolder = root.appendingPathComponent("forget")
+        let forgetPhone = PhoneStore(forgetFolder, defaults: cleanupDefaults)
+        forgetPhone.selectFavoriteOwner("keep-favorites")
+        forgetPhone.createFavoriteGroup("Keep after logout")
+        let forgetStore = FavoriteLibraryStore(directory: forgetFolder.appendingPathComponent("groups"))
+        let favoritesBeforeForget = try Data(contentsOf: forgetStore.url(owner: "keep-favorites"))
+        forgetPhone.manager.unregisterFails = true; forgetPhone.accountStore.fail = true
+        do {
+            try forgetPhone.forgetAccount()
+            assertionFailure("Credential deletion failure must be surfaced")
+        } catch { assert(error.localizedDescription.contains("Injected keychain failure")) }
+        assert(forgetPhone.manager.unregisterAttempted && forgetPhone.accountStore.deletionAttempted)
+        assert(forgetPhone.registrationIntentCancelled && !forgetPhone.automaticRegistration && !forgetPhone.cloudPushEnabled)
+        assert(forgetPhone.account.username.isEmpty && !forgetPhone.hasSavedPassword && !forgetPhone.hasSavedTURNPassword)
+        let favoritesAfterForget = try Data(contentsOf: forgetStore.url(owner: "keep-favorites"))
+        assert(favoritesAfterForget == favoritesBeforeForget && forgetPhone.favoriteGroups.count == 2)
+        print("PASS: ordinary logout disables reconnect and clears credential indicators after unregister/keychain failures while preserving personal favorites")
         worker.selectForChecks(nil); otherWorker.selectForChecks(nil)
     }
 }
@@ -212,7 +306,7 @@ private extension CloudFavoritesSync {
 with tempfile.TemporaryDirectory(prefix='fonado-favorite-checks-') as directory:
     temp = Path(directory)
     source = temp / 'Checks.swift'
-    source.write_text(stub + methods + '}\n' + worker + checks)
+    source.write_text(stub + forget + cleanup + methods + '}\n' + worker + checks)
     subprocess.run(['swiftc', '-parse-as-library', '-module-cache-path', str(temp / 'modules'),
                     str(sources / 'CallSession.swift'), str(sources / 'FavoriteGroups.swift'),
                     str(source), '-o', str(temp / 'Checks')], check=True)

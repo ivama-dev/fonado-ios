@@ -18,7 +18,7 @@ enum TeamPreview {
         ])
     static var membership: CloudMembership {
         CloudMembership(id: snapshot.tenantID, name: snapshot.tenantName, role: "member", number: "100",
-            trial: .init(expires_at: nil, expired: false, telephony_status: "internal_ready"))
+            trial: .init(expires_at: nil, expired: false, telephony_status: "internal_ready"), addressbook: nil)
     }
     static var presence: TeamPresenceSnapshot {
         let now = Date().timeIntervalSince1970

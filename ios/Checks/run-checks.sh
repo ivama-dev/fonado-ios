@@ -16,6 +16,10 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   -o "$CHECK_BUILD_DIR/ContactSearchChecks"
 "$CHECK_BUILD_DIR/ContactSearchChecks"
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
+  FonadoAI/CallSession.swift FonadoAI/DeviceContact.swift FonadoAI/ContactsDirectory.swift \
+  Checks/ContactsDirectoryChecks.swift -o "$CHECK_BUILD_DIR/ContactsDirectoryChecks"
+"$CHECK_BUILD_DIR/ContactsDirectoryChecks"
+swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/SIPAccount.swift Checks/NATChecks.swift -o "$CHECK_BUILD_DIR/NATChecks"
 "$CHECK_BUILD_DIR/NATChecks"
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
@@ -44,6 +48,10 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   Checks/TeamDirectoryChecks.swift -o "$CHECK_BUILD_DIR/TeamDirectoryChecks"
 "$CHECK_BUILD_DIR/TeamDirectoryChecks"
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
+  FonadoAI/CallSession.swift FonadoAI/TeamMember.swift FonadoAI/LDAPAddressBook.swift \
+  Checks/LDAPAddressBookChecks.swift -o "$CHECK_BUILD_DIR/LDAPAddressBookChecks"
+"$CHECK_BUILD_DIR/LDAPAddressBookChecks"
+swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift FonadoAI/TeamMember.swift Checks/DeviceProfileChecks.swift \
   -o "$CHECK_BUILD_DIR/DeviceProfileChecks"
 "$CHECK_BUILD_DIR/DeviceProfileChecks"
@@ -58,3 +66,4 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   -o "$CHECK_BUILD_DIR/FavoriteGroupChecks"
 "$CHECK_BUILD_DIR/FavoriteGroupChecks"
 python3 Checks/favorite-sync-checks.py
+python3 Checks/account-deletion-checks.py

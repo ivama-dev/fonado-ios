@@ -65,6 +65,7 @@ final class PhoneStore: ObservableObject {
     #endif
     var onPushPreferenceChanged: () -> Void = {}
     var resolveTeamContact: (String) -> Contact? = { _ in nil }
+    var resolveAddressBookContact: (String) async -> Contact? = { _ in nil }
     private let cloudPushKey = "fonado.cloud.push.binding.v2"
     private var wakeTask: Task<Void, Never>?
     private var wakePush: IncomingPush?
@@ -142,9 +143,9 @@ final class PhoneStore: ObservableObject {
             if let match = self.resolveTeamContact(number) { return match }
             let directory = ContactsDirectory()
             await directory.refresh() // Uses existing permission only; never prompts during a call.
-            if let match = DeviceContact.resolvedContact(in: directory.contacts, number: number) { return match }
             guard !Task.isCancelled else { return nil }
-            return nil
+            if let match = DeviceContact.resolvedContact(in: directory.contacts, number: number) { return match }
+            return await self.resolveAddressBookContact(number)
         }
         do { try connection.start(); diagnostics.record("Liblinphone · \(sdkVersion)") }
         catch { manager.show(error.localizedDescription) }
@@ -210,7 +211,7 @@ final class PhoneStore: ObservableObject {
     }
     private func wakeRequest(_ push: IncomingPush, action: String) async throws -> String {
         guard let cloud = push.cloud else { throw URLError(.badURL) }
-        var request = URLRequest(url: URL(string: "https://push.dev.fonoo.app/v1/cloud/push/wake")!)
+        var request = URLRequest(url: URL(string: "https://api.fonado.ai/v1/cloud/push/wake")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 5
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -407,11 +408,57 @@ final class PhoneStore: ObservableObject {
         onPushPreferenceChanged()
     }
     func forgetAccount() throws {
-        try unregister()
-        try accountStore.delete()
+        cancelCloudRegistrationIntent()
+        setAutomaticRegistration(false)
+        disableCloudPush()
+        var cleanupError: Error?
+        do { try unregister() } catch { cleanupError = error }
+        do { try accountStore.delete() } catch { cleanupError = error }
         account = SIPAccount()
         hasSavedPassword = false
         hasSavedTURNPassword = false
+        if let cleanupError { throw cleanupError }
+    }
+    /// Called only after the server accepts this customer's deletion request.
+    /// Local cleanup must continue even when the old SIP connection cannot unregister.
+    func removeDeletedCustomerData(owner: String) throws {
+        cancelCloudRegistrationIntent()
+        setAutomaticRegistration(false)
+        disableCloudPush()
+        wakeTask?.cancel(); wakeTask = nil; wakePush = nil
+        #if os(iOS)
+        nativeCallRequest = nil
+        #endif
+        try? manager.unregister()
+        account = SIPAccount()
+        hasSavedPassword = false
+        hasSavedTURNPassword = false
+        clearFavoriteContext()
+
+        var failures: [String] = []
+        do { try accountStore.delete() }
+        catch { failures.append(error.localizedDescription) }
+
+        func removeIfPresent(_ url: URL) throws {
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { }
+        }
+        do { try removeIfPresent(favoritePersistence.url(owner: owner)) }
+        catch { failures.append(error.localizedDescription) }
+        favoritesDefaults.removeObject(forKey: "fonado.favorites.sync." + owner)
+
+        if favoritesDefaults.string(forKey: "fonado.favorites.legacyOwner") == owner {
+            do {
+                try removeIfPresent(legacyFavoritesStore.url)
+                favoritesDefaults.removeObject(forKey: "fonado.favorites.legacyOwner")
+            } catch {
+                // Retain ownership if deletion fails, so another login cannot adopt this data.
+                failures.append(error.localizedDescription)
+            }
+        }
+        if !failures.isEmpty {
+            throw PhoneError.message("Lokale Kontodaten konnten nicht vollständig entfernt werden: " + failures.joined(separator: " "))
+        }
     }
     /// Capture the pre-upgrade account BEFORE a new login can replace its device selection.
     private func captureLegacyFavoritesOwner() {
