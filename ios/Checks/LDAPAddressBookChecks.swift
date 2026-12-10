@@ -112,6 +112,91 @@ struct LDAPAddressBookChecks {
         await book.search(query: "Anna") { _ in fatalError("Disabled directory must not search") }
         book.setContext(nil, enabled: true, configured: true)
         precondition(!book.enabled && !book.configured && book.contacts.isEmpty)
+        try await checkRecentNames()
         print("PASS: address book decoding, card names, phone labels, contact details, website and mail links, call actions, query races, tenant changes, foreign replies, disable and logout")
+        print("PASS: recent call names, number normalization, original identity, deduplication, scope changes, reload and rate-limit recovery")
+    }
+
+    @MainActor private static func checkRecentNames() async throws {
+        func historyContact(_ number: String, name: String? = nil, id: String = UUID().uuidString) -> Contact {
+            Contact(id: id, name: name ?? number, role: "Anruf", number: number)
+        }
+        let scope = RecentCallAddressBook.Scope(
+            team: TeamContext(tenantID: "alpha", accountID: "owner", sessionID: UUID()), historyGeneration: UUID())
+        let resolver = RecentCallAddressBook(requestInterval: .zero)
+        let international = historyContact("+436641234567")
+        let doubleZero = historyContact("0043 664 1234567")
+        let national = historyContact("0664 1234567")
+        let original = RecentCall(contact: international, date: Date(), detail: "Eingehend", missed: true, incoming: true)
+        precondition(RecentCallAddressBook.lookupNumber(for: national) == "06641234567")
+        precondition(RecentCallAddressBook.lookupNumber(for: historyContact("0043 (0) 664 1234567")) == "+43 (0) 664 1234567")
+        for value in [historyContact("500"), historyContact("anonymous", name: "Unbekannte Rufnummer"),
+                      historyContact("*1234567"), historyContact("+43+1234567"),
+                      historyContact("+436641234567", name: "Vorhandener Name")] {
+            precondition(RecentCallAddressBook.lookupNumber(for: value) == nil)
+        }
+
+        let odoo = Contact(id: "odoo-contact", name: "Anna Berger", role: "Beispiel", number: "+999123456789")
+        var requests: [String] = []
+        let lookup: (String) async throws -> Contact? = { number in
+            requests.append(number)
+            return odoo
+        }
+        resolver.enqueue(international, scope: scope, lookup: lookup)
+        resolver.enqueue(doubleZero, scope: scope, lookup: lookup)
+        precondition(resolver.displayContact(original.contact, scope: scope) == original.contact)
+        try await waitFor { resolver.displayContact(international, scope: scope).name == odoo.name }
+        let display = resolver.displayContact(original.contact, scope: scope)
+        precondition(requests == ["+436641234567"])
+        precondition(display.id == original.contact.id && display.number == original.contact.number)
+        precondition(original.contact.name == original.contact.number && original.missed)
+        precondition(resolver.displayContact(doubleZero, scope: scope).number == doubleZero.number)
+
+        let noMatch = historyContact("+43123456789")
+        resolver.enqueue(noMatch, scope: scope) { _ in
+            requests.append("none")
+            return nil
+        }
+        try await waitFor { requests.contains("none") }
+        resolver.enqueue(noMatch, scope: scope) { _ in fatalError("A confirmed miss must be deduplicated") }
+        precondition(resolver.displayContact(noMatch, scope: scope) == noMatch)
+
+        resolver.setScope(scope, reload: true)
+        var staleReply: CheckedContinuation<Contact?, Error>?
+        resolver.enqueue(international, scope: scope) { _ in
+            try await withCheckedThrowingContinuation { staleReply = $0 }
+        }
+        try await waitFor { staleReply != nil }
+        let other = RecentCallAddressBook.Scope(
+            team: TeamContext(tenantID: "beta", accountID: "owner", sessionID: scope.team.sessionID), historyGeneration: UUID())
+        resolver.setScope(other)
+        precondition(resolver.displayContact(international, scope: other) == international)
+        let renewed = RecentCallAddressBook.Scope(team: scope.team, historyGeneration: UUID())
+        let fresh = Contact(id: "fresh-contact", name: "Neuer Name", role: "Adressbuch", number: international.number)
+        resolver.enqueue(international, scope: renewed) { _ in fresh }
+        try await waitFor { resolver.displayContact(international, scope: renewed).name == fresh.name }
+        staleReply?.resume(returning: odoo)
+        try await Task.sleep(for: .milliseconds(20))
+        precondition(resolver.displayContact(international, scope: renewed).name == fresh.name)
+        resolver.setScope(nil)
+        precondition(resolver.displayContact(international, scope: renewed) == international)
+
+        let throttled = RecentCallAddressBook(requestInterval: .zero, retryInterval: .milliseconds(50))
+        var attempts: [ContinuousClock.Instant] = []
+        throttled.enqueue(international, scope: scope) { _ in
+            attempts.append(.now)
+            if attempts.count == 1 { throw LDAPAddressBookError.rateLimited }
+            return odoo
+        }
+        try await waitFor { throttled.displayContact(international, scope: scope).name == odoo.name }
+        precondition(attempts.count == 2 && attempts[0].duration(to: attempts[1]) >= .milliseconds(50))
+    }
+
+    @MainActor private static func waitFor(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !predicate() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        precondition(predicate(), "Expected lookup did not finish")
     }
 }

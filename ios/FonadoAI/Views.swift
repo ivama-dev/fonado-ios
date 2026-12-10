@@ -96,6 +96,7 @@ enum HomeTab: String, CaseIterable, Identifiable {
 
 struct RootView: View {
     @EnvironmentObject private var phone: PhoneStore
+    @EnvironmentObject private var customer: CustomerAccount
     @AppStorage("fonado.startTab") private var startTab = HomeTab.favorites.rawValue
     @State private var tab = HomeTab.favorites
     @State private var settings = false
@@ -109,7 +110,7 @@ struct RootView: View {
                     Group {
                         switch destination {
                         case .favorites: FavoritesView()
-                        case .recents: RecentsView()
+                        case .recents: RecentsView(directory: customer.addressBook)
                         case .keypad: DialpadView()
                         case .contacts: ContactsTabView()
                         case .team: TeamView()
@@ -490,8 +491,19 @@ struct ContactLabel: View {
 
 struct RecentsView: View {
     @EnvironmentObject private var phone: PhoneStore
+    @EnvironmentObject private var customer: CustomerAccount
+    @ObservedObject var directory: LDAPAddressBook
+    @StateObject private var addressBook = RecentCallAddressBook()
+    @State private var lookupRefresh = UUID()
     @State private var missedOnly = false
     @State private var clearConfirmation = false
+
+    private struct LookupKey: Equatable {
+        let scope: RecentCallAddressBook.Scope?
+        let contact: Contact
+        let refresh: UUID
+    }
+
     private func title(_ day: Date) -> String {
         if Calendar.current.isDateInToday(day) { return "Heute" }
         if Calendar.current.isDateInYesterday(day) { return "Gestern" }
@@ -499,6 +511,7 @@ struct RecentsView: View {
     }
     var body: some View {
         let days = RecentCallDay.sections(phone.recents, missedOnly: missedOnly)
+        let scope = customer.recentAddressBookScope
         List {
             Picker("Anrufe", selection: $missedOnly) {
                 Text("Alle").tag(false)
@@ -512,13 +525,14 @@ struct RecentsView: View {
               Section(title(day.id)) {
                 ForEach(day.groups) { group in
                   let recent = group.latest
+                  let contact = addressBook.displayContact(recent.contact, scope: scope)
                 NavigationLink {
-                    RecentCallGroupDetails(group: group)
+                    RecentCallGroupDetails(group: group, addressBook: addressBook, scope: scope)
                 } label: {
                     HStack(spacing: 12) {
-                        Avatar(contact: recent.contact)
+                        Avatar(contact: contact)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(recent.contact.name).font(FonadoStyle.font(.headline)).foregroundStyle(recent.missed ? Color.red : Color.primary)
+                            Text(contact.name).font(FonadoStyle.font(.headline)).foregroundStyle(recent.missed ? Color.red : Color.primary)
                             Text(group.calls.count > 1 ? "\(group.calls.count) verpasste Anrufe" : recent.detail).font(FonadoStyle.font(.caption)).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -530,7 +544,13 @@ struct RecentsView: View {
                         }.font(FonadoStyle.font(.caption)).foregroundStyle(.secondary)
                     }.padding(.vertical, 5)
                 }
-                .accessibilityLabel("\(recent.contact.name), \(recent.detail), Details")
+                .accessibilityLabel("\(contact.name), \(recent.detail), Details")
+                .task(id: LookupKey(scope: scope, contact: recent.contact, refresh: lookupRefresh)) {
+                    guard !Task.isCancelled, let scope, customer.recentAddressBookScope == scope else { return }
+                    addressBook.enqueue(recent.contact, scope: scope) { number in
+                        try await customer.lookupRecentAddressBook(number, scope: scope)
+                    }
+                }
             }.onDelete { offsets in
                 phone.manager.deleteRecents(ids: Set(offsets.flatMap { day.groups[$0].calls.map(\.id) }))
             }
@@ -542,6 +562,14 @@ struct RecentsView: View {
             if !phone.manager.historyStatus.isEmpty { Text(phone.manager.historyStatus).font(FonadoStyle.font(.caption)).foregroundStyle(.secondary).padding(8) }
         }
         .onAppear { phone.manager.onHistoryRefresh?() }
+        .onChange(of: scope) { _, updated in addressBook.setScope(updated) }
+        .refreshable {
+            await MainActor.run {
+                addressBook.setScope(customer.recentAddressBookScope, reload: true)
+                lookupRefresh = UUID()
+                phone.manager.onHistoryRefresh?()
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .bottomBar) {
                 Button("Anrufliste löschen", role: .destructive) { clearConfirmation = true }
@@ -563,6 +591,8 @@ struct RecentCallDetails: View {
     @State private var selectNumber = false
     @State private var createContact = false
     let recent: RecentCall
+    @ObservedObject var addressBook: RecentCallAddressBook
+    let scope: RecentCallAddressBook.Scope?
     private var matchingContacts: [DeviceContact] {
         directory.contacts.filter { $0.containsPhoneNumber(recent.contact.number) }
     }
@@ -572,12 +602,13 @@ struct RecentCallDetails: View {
         return "\(seconds / 60) Min. \(seconds % 60) Sek."
     }
     var body: some View {
+        let contact = addressBook.displayContact(recent.contact, scope: scope)
         List {
             Section {
                 HStack(spacing: 14) {
-                    Avatar(contact: recent.contact)
+                    Avatar(contact: contact)
                     VStack(alignment: .leading) {
-                        Text(recent.contact.name).font(FonadoStyle.font(.title2, weight: .bold))
+                        Text(contact.name).font(FonadoStyle.font(.title2, weight: .bold))
                         Text(recent.contact.number).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }.padding(.vertical, 8)
@@ -921,13 +952,18 @@ struct SettingsView: View {
 
 struct RecentCallGroupDetails: View {
     let group: RecentCallGroup
+    @ObservedObject var addressBook: RecentCallAddressBook
+    let scope: RecentCallAddressBook.Scope?
     var body: some View {
-        if group.calls.count == 1 { RecentCallDetails(recent: group.latest) }
-        else {
+        if group.calls.count == 1 {
+            RecentCallDetails(recent: group.latest, addressBook: addressBook, scope: scope)
+        } else {
             List(group.calls) { call in
-                NavigationLink { RecentCallDetails(recent: call) } label: {
+                NavigationLink {
+                    RecentCallDetails(recent: call, addressBook: addressBook, scope: scope)
+                } label: {
                     VStack(alignment: .leading) {
-                        Text(call.contact.name)
+                        Text(addressBook.displayContact(call.contact, scope: scope).name)
                         Text(call.date, format: .dateTime.hour().minute().second()).foregroundStyle(.secondary)
                     }
                 }
