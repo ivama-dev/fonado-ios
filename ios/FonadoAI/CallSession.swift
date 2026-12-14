@@ -30,9 +30,12 @@ struct CallSession: Identifiable, Equatable {
     var isRemoteHeld = false
     var holdPending = false
     var connectedAt: Date?
+    var pendingAudioID: String?
     var tones = ""
     var declined = false
-    var displayedContact: Contact { original }
+    // A transfer can change the live peer, never the number dialed or archived.
+    var connectedContact: Contact?
+    var displayedContact: Contact { connectedContact ?? original }
 }
 
 struct RecentCall: Identifiable, Codable {

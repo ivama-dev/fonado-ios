@@ -155,6 +155,15 @@ struct CallPresence: Decodable, Equatable, Sendable {
         let digits = number.hasPrefix("+") ? number.dropFirst() : Substring(number)
         return (2...32).contains(digits.count) && digits.utf8.allSatisfy({ (48...57).contains($0) })
     }
+    /// An idle line alone cannot make a colleague who is away or in DND available.
+    func transferStatus(for member: TeamMember, at date: Date = Date()) -> String {
+        if let status = member.availability, status.state != "available",
+           status.validUntil.map({ $0 > date.timeIntervalSince1970 }) ?? true {
+            return state == "idle" ? status.label : label + " · " + status.label
+        }
+        return label
+    }
+
     var label: String {
         switch state {
         case "idle": "Frei"

@@ -6,7 +6,7 @@ import Foundation
         let now = Int64(Date().timeIntervalSince1970) - 60
         func payload(user: String = "user", tenant: String = "tenant", outcome: String = "completed", incoming: Bool = true,
                      duration: Int = 20, duplicate: Bool = false, unchanged: Bool = false) -> CloudHistoryPayload {
-            let entry = CloudHistoryPayload.Entry(id: id, number: "+437200101010", incoming: incoming,
+            let entry = CloudHistoryPayload.Entry(id: id, number: "+12025550131", incoming: incoming,
                                                  started_at: now, duration_seconds: duration, outcome: outcome)
             return CloudHistoryPayload(schema_version: 1, tenant_id: tenant, self_user_id: user, revision: 2,
                 not_modified: unchanged, collector_available: true, last_collected_at: now,

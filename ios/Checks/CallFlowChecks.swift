@@ -46,8 +46,19 @@ final class FakeSIPCore: SIPCore {
         holds.append(held)
     }
     func sendDTMF(_ digit: String, id: UUID) throws { tones.append(digit) }
-    func selectAudioDevice(id: String) throws {}
-    func refreshAudioDevices() {}
+    var audioSelections: [String] = []
+    var audioRoute = "iphone"
+    var audioDevices = [AudioDeviceOption(id: "iphone", name: "iPhone"),
+                        AudioDeviceOption(id: "speaker", name: "Lautsprecher")]
+    func selectAudioDevice(id: String) throws {
+        guard audioDevices.contains(where: { $0.id == id }) else { throw PhoneError.message("Device disconnected") }
+        audioSelections.append(id)
+        audioRoute = id
+        refreshAudioDevices()
+    }
+    func refreshAudioDevices() {
+        onEvent?(.audioDevices(audioDevices, selectedID: audioRoute))
+    }
     func setNetworkAvailable(_ available: Bool) {}
     func refreshRegistration() {}
     func emit(_ id: UUID, _ state: SIPCallState) {
@@ -100,6 +111,260 @@ final class FakeSystemControls: SystemCallControlling {
 struct CallFlowChecks {
     @MainActor
     static func settle() async { for _ in 0..<12 { await Task.yield() } }
+
+    @MainActor
+    static func checkRingingAudio() async {
+        let core = FakeSIPCore(), audio = FakeAudio()
+        let manager = CallManager(core: core, audio: audio, diagnostics: Diagnostics())
+        for decline in [true, false] {
+            let id = UUID()
+            core.emit(id, .incoming)
+            manager.refreshAudioDevices()
+            precondition(manager.selectedAudioID == nil)
+            manager.setAudio("speaker")
+            precondition(manager.selectedAudioID == "speaker")
+            if decline { manager.end() }
+            core.emit(id, .ended)
+            core.emit(id, .active)
+            precondition(core.audioSelections.isEmpty, "A declined or cancelled call cannot change the route")
+        }
+
+        let id = UUID()
+        core.audioRoute = "speaker"
+        core.emit(id, .incoming)
+        manager.refreshAudioDevices()
+        precondition(manager.selectedAudioID == nil, "The ringtone route is not a call selection")
+        manager.setAudio("iphone")
+        precondition(manager.selectedAudioID == "iphone")
+        manager.setAudio("speaker")
+        core.audioRoute = "iphone"
+        manager.refreshAudioDevices()
+        precondition(manager.selectedAudioID == "speaker" && manager.audioName == "Lautsprecher")
+        precondition(core.audioSelections.isEmpty && core.answered.isEmpty && audio.prepared == 0)
+        manager.answer(); await settle()
+        core.emit(id, .active)
+        precondition(core.audioSelections == ["speaker"] && core.answered == [id])
+        manager.setAudio("iphone")
+        core.emit(id, .active)
+        precondition(core.audioSelections == ["speaker", "iphone"] && manager.selectedAudioID == "iphone")
+        core.emit(id, .ended)
+
+        let next = UUID()
+        core.emit(next, .incoming)
+        core.audioDevices.append(AudioDeviceOption(id: "port:test", name: "Headset"))
+        manager.refreshAudioDevices()
+        manager.setAudio("port:test")
+        core.audioDevices.removeLast()
+        manager.answer(); await settle()
+        core.emit(next, .active)
+        precondition(core.answered.last == next && manager.call?.phase == .active)
+        precondition(manager.selectedAudioID == "iphone" && manager.notice == "Device disconnected")
+        core.emit(next, .ended)
+
+        core.onEvent?(.registration(.registered))
+        manager.dial("500"); await settle()
+        let outgoing = manager.call!.id
+        core.emit(outgoing, .ringing)
+        manager.setAudio("speaker")
+        precondition(core.audioSelections == ["speaker", "iphone", "speaker"], "Route outgoing ringback immediately")
+        core.emit(outgoing, .ended)
+        print("PASS: incoming audio preselection, refresh, cancellation, active switching, disconnected headset and outgoing ringback")
+    }
+
+    @MainActor
+    static func checkNativeRingingAudio() async {
+        for audioFirst in [true, false] {
+            let core = FakeSIPCore(), id = UUID()
+            let manager = CallManager(core: core, audio: FakeAudio(), diagnostics: Diagnostics())
+            let incoming = IncomingCallCoordinator(reporter: IntegrationReporter())
+            manager.attachIncomingCalls(incoming)
+            incoming.canReceive = { [weak manager] in manager?.canReceiveSystemCall == true }
+            core.onEvent?(.call(SIPCallEvent(id: id, number: "500", displayName: "Test", state: .incoming, signalingID: "audio")))
+            manager.refreshAudioDevices()
+            manager.setAudio("speaker")
+            incoming.answer(id: id) { precondition($0) }
+            await settle()
+            precondition(core.answered == [id] && core.systemAudio && core.audioSelections.isEmpty)
+            if audioFirst { manager.systemAudioActivated(true) }
+            core.emit(id, .active)
+            if !audioFirst {
+                precondition(core.audioSelections.isEmpty, "SIP connection cannot activate CallKit audio")
+                manager.systemAudioActivated(true)
+            }
+            precondition(core.audioSelections == ["speaker"], "Both callback orders must apply the preselection")
+            core.emit(id, .active)
+            precondition(core.audioSelections == ["speaker"], "Repeated media events must not replay the selection")
+            core.emit(id, .ended)
+        }
+        print("PASS: incoming audio selection across both CallKit and SIP activation orders")
+    }
+
+    @MainActor
+    static func checkConnectedLine() async {
+        let header = #""Untrusted name" <sip:530@192.0.2.1:5061>"#
+        let update = SIPConnectedLine.parse(header)!
+        precondition(update == .number("530"))
+        precondition(SIPConnectedLine.parse("<sips:+4322222222@pbx.example.test;user=phone>") == .number("+4322222222"))
+        precondition(SIPConnectedLine.parse(header, privacy: "none") == update)
+        precondition(SIPConnectedLine.parse(header, privacy: "id;critical") == .hidden)
+        precondition(SIPConnectedLine.parse(header, mask: 8) == .hidden)
+        precondition(SIPConnectedLine.parse("<sip:anonymous@anonymous.invalid>") == .hidden)
+        precondition(SIPConnectedLine.parse("<sip:530@anonymous.invalid>") == .hidden)
+        precondition(SIPConnectedLine.parse(#""Private" <sip:530@pbx.example.test>"#) == .hidden)
+        for malformed in ["", "530", "sip:ext530@pbx", "<sip:530@pbx>,<sip:540@pbx>",
+                          "<sip:530@pbx>\r\nPrivacy: none", "<sip:530:pw@pbx>", "sip:530@pbx?to=evil"] {
+            precondition(SIPConnectedLine.parse(malformed) == nil)
+        }
+        let core = FakeSIPCore()
+        let manager = CallManager(core: core, audio: FakeAudio(), diagnostics: Diagnostics())
+        var resolved: [String] = []
+        manager.resolveConnectedExtension = { number in
+            resolved.append(number)
+            return Contact(id: number, name: "Team member", role: "Team", number: number)
+        }
+        core.onEvent?(.registration(.registered))
+        manager.start(Contact(id: "source", name: "Original", role: "Team", number: "510"))
+        await settle()
+        let id = manager.call!.id
+        core.onEvent?(.connectedLine(id, update))
+        core.emit(id, .active)
+        core.onEvent?(.connectedLine(UUID(), update))
+        core.onEvent?(.connectedLine(id, .number("510")))
+        precondition(manager.call?.displayedContact.name == "Original" && resolved.isEmpty)
+        core.emit(id, .remoteHeld)
+        core.onEvent?(.connectedLine(id, update))
+        precondition(manager.call?.isRemoteHeld == true && manager.call?.displayedContact.name == "Team member")
+        core.emit(id, .active)
+        core.onEvent?(.connectedLine(id, update))
+        precondition(resolved == ["530"] && manager.call?.displayedContact.number == "530")
+        precondition(manager.call?.original.number == "510" && manager.call?.original.name == "Original")
+        manager.beginConsultation("540", callID: id)
+        core.emit(id, .held)
+        let second = manager.consultation!.id
+        core.emit(second, .active)
+        core.onEvent?(.connectedLine(second, .number("560")))
+        core.onEvent?(.connectedLine(id, .number("570")))
+        precondition(manager.controlledCall?.displayedContact.number == "540" && manager.call?.displayedContact.number == "530")
+        manager.returnToOriginal()
+        core.emit(second, .ended)
+        core.emit(id, .active)
+        core.onEvent?(.connectedLine(id, .number("+4322222222")))
+        precondition(manager.call?.displayedContact.name == "+4322222222")
+        core.onEvent?(.connectedLine(id, .hidden))
+        core.onEvent?(.connectedLine(id, update))
+        precondition(manager.call?.displayedContact.name == "Anonym" && resolved == ["530"])
+        core.emit(id, .ended)
+        precondition(manager.recents.first?.contact.name == "Original" && manager.recents.first?.contact.number == "510")
+
+        // Re-INVITEs retain the dialog's original From. Only the new asserted
+        // identity may change the live display, even on an ordinary host IP.
+        let leg = UUID()
+        func originalFrom(_ state: SIPCallState) {
+            core.onEvent?(.call(SIPCallEvent(id: leg, number: "100", displayName: "Original", state: state)))
+        }
+        originalFrom(.incoming)
+        originalFrom(.active)
+        core.onEvent?(.connectedLine(leg, SIPConnectedLine.parse("<sip:102@127.0.0.1>")!))
+        originalFrom(.active)
+        precondition(manager.call?.displayedContact.number == "102" && manager.call?.displayedContact.name == "Team member")
+        let hidden = SIPConnectedLine.parse("<sip:anonymous@127.0.0.1>")
+        precondition(hidden == .hidden)
+        core.onEvent?(.connectedLine(leg, hidden!))
+        originalFrom(.active)
+        precondition(manager.call?.displayedContact.name == "Anonym" && resolved == ["530", "102"])
+        core.emit(leg, .ended)
+        precondition(manager.recents.first?.contact.number == "100")
+        resolved.removeAll()
+
+        let incoming = UUID()
+        manager.resolveContact = { _ in preconditionFailure("Never resolve a withheld number") }
+        core.onEvent?(.call(SIPCallEvent(id: incoming, number: "anonymous", displayName: "Anonym", state: .incoming)))
+        core.emit(incoming, .active)
+        core.onEvent?(.connectedLine(incoming, update))
+        await settle()
+        precondition(manager.call?.displayedContact.name == "Anonym" && resolved.isEmpty)
+        core.emit(incoming, .ended)
+        print("PASS: live connected line only, restricted identities, exact team match, separate consultation and original history")
+    }
+
+    @MainActor
+    static func checkCallFailureMessages() async {
+        for (code, message) in [(486, "Der Anschluss ist besetzt."), (600, "Der Anschluss ist besetzt."),
+                                (603, "Der Anruf wurde abgewiesen."), (403, "Anruf fehlgeschlagen (SIP 403).")] {
+            let core = FakeSIPCore()
+            let manager = CallManager(core: core, audio: FakeAudio(), diagnostics: Diagnostics())
+            core.onEvent?(.registration(.registered))
+            manager.dial("510")
+            await settle()
+            core.emit(manager.call!.id, .failed(code))
+            precondition(!manager.busy && manager.notice == message)
+
+            let caller = UUID()
+            core.emit(caller, .incoming)
+            core.emit(caller, .active)
+            manager.beginConsultation("510", callID: caller)
+            core.emit(caller, .held)
+            core.emit(manager.consultation!.id, .failed(code))
+            let reason = code == 403 ? "Rückfrage fehlgeschlagen (SIP 403)." : message
+            precondition(manager.notice == reason + " Das ursprüngliche Gespräch wird fortgesetzt.")
+            precondition(manager.consultation == nil && manager.call?.id == caller && core.holds == [true, false])
+            core.emit(caller, .active)
+            core.emit(caller, .ended)
+        }
+        print("PASS: busy, declined and neutral SIP failure messages for calls and consultations, including return to original")
+    }
+
+    @MainActor
+    static func checkTransferRecovery() async {
+        for result in ["failure", "timeout", "timeout-with-consult", "late-success"] {
+            let core = FakeSIPCore()
+            let manager = CallManager(core: core, audio: FakeAudio(), diagnostics: Diagnostics(),
+                                      transferDeadline: result == "failure" ? .seconds(25) : .zero)
+            let caller = UUID()
+            core.emit(caller, .incoming)
+            core.emit(caller, .active)
+            manager.beginConsultation("dav 42", callID: caller)
+            manager.transferDirect("dav 42", callID: caller)
+            precondition(core.holds.isEmpty && core.directTransfers.isEmpty && core.invited.isEmpty)
+            manager.beginConsultation("510", callID: caller)
+            core.emit(caller, .held)
+            let destination = manager.consultation!.id
+            core.emit(destination, .active)
+            core.emit(destination, .remoteHeld)
+            manager.completeConsultation()
+            precondition(core.attendedTransfers.isEmpty)
+            core.emit(destination, .active)
+            manager.completeConsultation()
+            precondition(core.attendedTransfers.first?.0 == caller && core.attendedTransfers.first?.1 == destination)
+            if result != "timeout-with-consult" { core.emit(destination, .ended) }
+            precondition(core.holds == [true] && manager.transferPending, "A pending transfer must not resume early")
+            if result == "failure" {
+                core.onEvent?(.transfer(caller, .failed(403)))
+            } else {
+                for _ in 0..<100 where manager.transferPending { try? await Task.sleep(for: .milliseconds(1)) }
+                precondition(!manager.transferPending && !manager.canTransfer && !manager.canCompleteConsultation)
+                manager.completeConsultation()
+                if result == "timeout-with-consult" {
+                    manager.returnToOriginal()
+                    precondition(core.ended == [destination])
+                    core.emit(destination, .ended)
+                }
+            }
+            precondition(core.holds == [true, false] && !core.ended.contains(caller))
+            core.emit(caller, .active)
+            if result != "failure" {
+                manager.transferDirect("511", callID: caller)
+                precondition(core.directTransfers.isEmpty && core.attendedTransfers.count == 1, "Do not resend an unresolved REFER")
+                core.onEvent?(.transfer(caller, result == "late-success" ? .succeeded : .failed(408)))
+            }
+            if result == "late-success" { precondition(core.ended == [caller]) }
+            else { precondition(manager.canTransfer && !core.ended.contains(caller)) }
+            core.emit(caller, .ended)
+            precondition(!manager.busy)
+        }
+        print("PASS: incoming transfer recovery for failed REFER, lost or late confirmation, closed/open consultation and invalid queries")
+    }
+
     @MainActor
     static func checkTransfers() async {
         let core = FakeSIPCore(), audio = FakeAudio()
@@ -108,10 +373,10 @@ struct CallFlowChecks {
         manager.dial("500"); await settle()
         let first = manager.call!.id
         core.emit(first, .active)
-        manager.beginConsultation("510")
+        manager.beginConsultation("510", callID: first)
         precondition(manager.consultation == nil && manager.consultationPending)
         precondition(core.invited == ["500"], "Consultation must wait for confirmed hold")
-        manager.beginConsultation("520")
+        manager.beginConsultation("520", callID: first)
         core.emit(first, .held)
         let second = manager.consultation!.id
         precondition(core.invited == ["500", "510"])
@@ -128,9 +393,9 @@ struct CallFlowChecks {
         core.emit(second, .ended)
         precondition(manager.consultation == nil && core.holds.last == false && audio.released == 0)
         core.emit(first, .active)
-        manager.transferDirect("bad uri")
+        manager.transferDirect("bad uri", callID: first)
         precondition(core.directTransfers.isEmpty)
-        manager.transferDirect("520"); manager.transferDirect("530")
+        manager.transferDirect("520", callID: first); manager.transferDirect("530", callID: first)
         precondition(core.directTransfers.count == 1 && core.ended == [second])
         core.onEvent?(.transfer(UUID(), .succeeded))
         precondition(manager.call?.phase == .active)
@@ -141,7 +406,16 @@ struct CallFlowChecks {
 
         manager.dial("500"); await settle()
         let original = manager.call!.id
-        core.emit(original, .active); manager.beginConsultation("510"); core.emit(original, .held)
+        core.emit(original, .active)
+        precondition(original != first && manager.canTransfer(callID: original) && !manager.canTransfer(callID: first))
+        let holdCount = core.holds.count
+        manager.transferDirect("520", callID: first)
+        manager.beginConsultation("510", callID: first)
+        precondition(core.directTransfers.count == 1 && core.holds.count == holdCount)
+        precondition(manager.call?.id == original && !manager.consultationPending && !manager.transferPending)
+        print("PASS: delayed direct transfer and consultation taps cannot affect a new call to the same number")
+        manager.beginConsultation("510", callID: original)
+        core.emit(original, .held)
         let consultation = manager.consultation!.id
         core.emit(original, .ended)
         precondition(manager.busy && core.ended.contains(consultation), "No orphaned second call")
@@ -151,12 +425,12 @@ struct CallFlowChecks {
         manager.dial("500"); await settle()
         let transferSource = manager.call!.id
         core.emit(transferSource, .active)
-        manager.beginConsultation("510")
+        manager.beginConsultation("510", callID: transferSource)
         manager.returnToOriginal()
         core.emit(transferSource, .held)
         precondition(manager.consultation == nil && core.holds.last == false)
         core.emit(transferSource, .active)
-        manager.beginConsultation("510"); core.emit(transferSource, .held)
+        manager.beginConsultation("510", callID: transferSource); core.emit(transferSource, .held)
         let destination = manager.consultation!.id
         core.emit(destination, .active); manager.completeConsultation()
         core.onEvent?(.transfer(transferSource, .succeeded))
@@ -240,13 +514,20 @@ struct CallFlowChecks {
             manager.startSystemCall(contact) { results.append($0) }; await settle()
             let id = reporter.requests[0]
             precondition(manager.busy && core.invited.isEmpty && audio.managed && core.systemAudio)
+            manager.refreshAudioDevices()
+            manager.setAudio("speaker")
+            precondition(manager.selectedAudioID == "speaker" && core.audioSelections.isEmpty)
             manager.dial("102"); await settle()
             precondition(core.invited.isEmpty, "No competing call before OS authorizes start")
             precondition(manager.beginSystemOutgoing(id: id))
             precondition(!manager.beginSystemOutgoing(id: id), "Duplicate Start cannot invite twice")
             precondition(results == [true] && core.invited == ["101"])
+            core.emit(id, .ringing)
+            precondition(core.audioSelections.isEmpty)
+            manager.systemAudioActivated(true)
+            precondition(core.audioSelections == ["speaker"], "Use the selected route as soon as ringback has audio")
             core.emit(id, .active); core.emit(id, .active)
-            precondition(reporter.connections == [id])
+            precondition(reporter.connections == [id] && core.audioSelections == ["speaker"])
             precondition(manager.endSystemOutgoing(id: id))
             precondition(audio.managed && manager.call != nil, "Audio remains system-owned until SDK ends")
             core.emit(id, .ended)
@@ -293,9 +574,14 @@ struct CallFlowChecks {
             do { try manager.restoreIncomingConnection(account: account, password: "fixture", turnPassword: ""); preconditionFailure("Expected local failure") } catch {}
             precondition(manager.registration == .failed(0), "Failed push restore must not announce ready")
         }
+        await checkRingingAudio()
+        await checkNativeRingingAudio()
         await checkNativeOutgoing()
         await checkNativeControls()
         await checkTransfers()
+        await checkTransferRecovery()
+        await checkCallFailureMessages()
+        await checkConnectedLine()
         checkForegroundRegistrationRecovery()
         await checkSystemIncomingIntegration()
         let core = FakeSIPCore(), audio = FakeAudio()
@@ -483,6 +769,7 @@ struct CallFlowChecks {
         precondition(manager.sendSystemTones(id: systemID, digits: "9"))
         precondition(!manager.sendSystemTones(id: sipID, digits: "9"))
         manager.systemAudioActivated(true)
+        precondition(core.audioSelections.isEmpty, "Keep the system route when the user made no selection")
         manager.toggleMute()
         precondition(reporter.mutes == [true] && !core.muted, "App controls request CallKit transactions")
         precondition(manager.setSystemMuted(true) && core.muted)

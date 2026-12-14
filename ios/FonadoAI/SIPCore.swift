@@ -67,6 +67,7 @@ struct AudioDeviceOption: Identifiable, Equatable {
     let name: String
     var symbol: String = "speaker.wave.2"
     var isSelected: Bool = false
+    var isSelectable = true
 }
 struct CallAudioLevels {
     var microphone: Float?
@@ -84,11 +85,58 @@ struct MediaSnapshot {
     var outputDevice: String = "Nicht verfügbar"
     var jitterLabel: String = "Jitterpuffer"
 }
+/// Deliberately accept only a single numerical SIP identity from this dialog.
+/// A missing/malformed update differs from an explicitly withheld identity.
+enum SIPConnectedLine: Equatable {
+    case hidden
+    case number(String)
+
+    static func restricted(privacy: String, mask: UInt) -> Bool {
+        let header = privacy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Linphone privacy bits for user, header and network identity.
+        return mask & (1 | 2 | 8) != 0 || (!header.isEmpty && header != "none")
+    }
+
+    static func anonymous(_ value: String) -> Bool {
+        let token = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["anonymous", "anonym", "private", "restricted", "withheld", "unterdrückt",
+                "unbekannt", "unknown", "unavailable"].contains(token)
+    }
+
+    static func validNumber(_ value: String) -> Bool {
+        let digits = value.hasPrefix("+") ? value.dropFirst() : value[...]
+        return (2...32).contains(digits.utf8.count) && digits.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    static func parse(_ header: String, privacy: String = "", mask: UInt = 0) -> Self? {
+        guard !header.isEmpty else { return nil }
+        if restricted(privacy: privacy, mask: mask) { return .hidden }
+        guard header.utf8.count <= 512, header.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        var uri = header.trimmingCharacters(in: .whitespaces)
+        if let start = uri.firstIndex(of: "<") {
+            guard uri.last == ">" else { return nil }
+            let display = uri[..<start].trimmingCharacters(in: .whitespaces)
+            guard !display.contains(","), !display.contains(">") else { return nil }
+            if anonymous(display.trimmingCharacters(in: CharacterSet(charactersIn: "\""))) { return .hidden }
+            uri = String(uri[start...].dropFirst().dropLast())
+        }
+        let parts = uri.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, let scheme = parts[0].firstIndex(of: ":"),
+              ["sip", "sips"].contains(parts[0][..<scheme].lowercased()),
+              parts[1].range(of: #"\A(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]{1,5})?(?:;user=phone)?\z"#,
+                             options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        let user = String(parts[0][parts[0].index(after: scheme)...])
+        if anonymous(user) || parts[1].lowercased().hasPrefix("anonymous.invalid") { return .hidden }
+        return validNumber(user) ? .number(user) : nil
+    }
+}
+
 enum TransferState { case progressing, succeeded, failed(Int) }
 enum SIPEvent {
     case operationError(String)
     case engineStopped(String)
     case transfer(UUID, TransferState)
+    case connectedLine(UUID, SIPConnectedLine)
     case sipPacket(SIPTracePacket)
     // Application-defined text only; never SDK messages or SIP packet contents.
     case registrationTrace(String)

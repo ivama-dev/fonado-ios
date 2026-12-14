@@ -96,6 +96,7 @@ final class LinphoneSIPCore: SIPCore {
     private struct CallTimingState {
         let startedAt: TimeInterval
         var milestones: Set<CallMilestone> = []
+        var assertedLine: SIPConnectedLine?
     }
     private var callTimings: [UUID: CallTimingState] = [:]
     private var outgoingID: UUID?
@@ -541,7 +542,7 @@ final class LinphoneSIPCore: SIPCore {
                     // Display the actual system output even when it has no selectable microphone.
                     let id = "output:" + output.uid
                     let name = output.portType == .headphones ? "Kopfhörer" : output.portName
-                    devices.append(AudioDeviceOption(id: id, name: name, symbol: "headphones"))
+                    devices.append(AudioDeviceOption(id: id, name: name, symbol: "headphones", isSelectable: false))
                     selected = id
                 }
             }
@@ -640,6 +641,21 @@ final class LinphoneSIPCore: SIPCore {
         guard let last = audioTraces.removeValue(forKey: id), !last.lastSummary.isEmpty else { return }
         onEvent?(.callTrace("Audio-Abschluss [\(id.uuidString.prefix(8))], letzter Messstand: \(last.lastSummary)"))
     }
+    private func readConnectedLine(_ call: Call, id: UUID, state: Call.State) {
+        guard state == .Connected || state == .StreamsRunning || state == .UpdatedByRemote || state == .PausedByRemote,
+              let params = call.remoteParams,
+              let line = SIPConnectedLine.parse(params.getCustomHeader(headerName: "P-Asserted-Identity"),
+                  privacy: params.getCustomHeader(headerName: "Privacy"), mask: params.privacy),
+              var timing = callTimings[id], timing.assertedLine != line else { return }
+        // Capture the initial identity as a baseline only. Linphone can handle a
+        // re-INVITE automatically and report only a later StreamsRunning event.
+        let update = state == .UpdatedByRemote || state == .PausedByRemote
+            || (state == .StreamsRunning && timing.milestones.contains(.streamsRunning))
+        timing.assertedLine = line
+        callTimings[id] = timing
+        if update { onEvent?(.connectedLine(id, line)) }
+    }
+
     private func handle(_ call: Call, state: Call.State) {
         let observedAt = ProcessInfo.processInfo.systemUptime
         guard let pointer = call.getCobject else { return }
@@ -659,6 +675,7 @@ final class LinphoneSIPCore: SIPCore {
             callTimings[id] = CallTimingState(startedAt: observedAt)
         }
         guard let id = ids[pointer] else { return }
+        readConnectedLine(call, id: id, state: state)
         if state == .Connected { recordCallMilestone(.connected, id: id, observedAt: observedAt) }
         if state == .StreamsRunning { recordCallMilestone(.streamsRunning, id: id, observedAt: observedAt) }
         let mapped: SIPCallState
@@ -675,8 +692,19 @@ final class LinphoneSIPCore: SIPCore {
         case .Error: mapped = .failed(call.errorInfo?.protocolCode ?? 0)
         default: return
         }
-        let event = SIPCallEvent(id: id, number: call.remoteAddress?.username ?? "Unbekannt",
-            displayName: call.remoteAddress?.displayName ?? "", state: mapped, signalingID: fonadoCallID(call))
+        var number = call.remoteAddress?.username ?? "Unbekannt"
+        var name = call.remoteAddress?.displayName ?? ""
+        if case .incoming = mapped {
+            let params = call.remoteParams
+            if SIPConnectedLine.restricted(privacy: params?.getCustomHeader(headerName: "Privacy") ?? "", mask: params?.privacy ?? 0)
+                || SIPConnectedLine.parse(params?.getCustomHeader(headerName: "P-Asserted-Identity") ?? "") == .hidden
+                || SIPConnectedLine.anonymous(number) || SIPConnectedLine.anonymous(name)
+                || call.remoteAddress?.domain?.lowercased() == "anonymous.invalid" {
+                number = "Anonym"
+                name = "Anonym"
+            }
+        }
+        let event = SIPCallEvent(id: id, number: number, displayName: name, state: mapped, signalingID: fonadoCallID(call))
         // Remove before notifying: the manager may start another call from an end event.
         if state == .End || state == .Error {
             finishAudioTrace(id: id)

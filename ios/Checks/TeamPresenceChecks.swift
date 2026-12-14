@@ -23,6 +23,25 @@ struct TeamPresenceChecks {
             catch { }
         }
         let member = TeamMember(id:"paul",name:"Paul",email:"paul@example.invalid",number:"505",personalDeviceCount:1,personalDevices:[])
+        let idle = snapshot.presence(for: "owner")
+        precondition(idle.transferStatus(for: member) == "Frei")
+        precondition(snapshot.presence(for: "paul").transferStatus(for: member) == "Telefoniert")
+        let expired = snapshot.presence(for: "owner", at: Date(timeIntervalSince1970: now + 16))
+        precondition(expired.transferStatus(for: member) == "Telefonstatus unbekannt")
+        var unavailable = member
+        unavailable.availability = PersonalAvailability(state: "do_not_disturb", description: "", workMode: "office",
+                                                       validUntil: now + 10, nextAvailableAt: nil)
+        precondition(idle.transferStatus(for: unavailable) == "Nicht stören")
+        precondition(snapshot.presence(for: "paul").transferStatus(for: unavailable) == "Telefoniert · Nicht stören")
+        precondition(snapshot.presence(for: "missing").transferStatus(for: member) == "Telefonstatus unbekannt")
+        precondition(expired.transferStatus(for: unavailable) == "Telefonstatus unbekannt · Nicht stören")
+        for (state, status) in [("dialing", "Ruft an"), ("ringing", "Klingelt")] {
+            let call = CallPresence(userID: "paul", state: state, callCount: 1,
+                                    peerNumber: nil, peerUserID: nil, direction: nil)
+            precondition(call.transferStatus(for: member) == status)
+        }
+        print("PASS: transfer picker labels ringing, dialing, busy, personal availability and unknown or expired phone status")
+        precondition(idle.transferStatus(for: unavailable, at: Date(timeIntervalSince1970: now + 11)) == "Frei")
         let team = TeamSnapshot(schemaVersion:1,tenantID:"alpha",tenantName:"Alpha",revision:1,selfUserID:"owner",members:[member])
         precondition(team.presenceMember(for:member.callContact(tenantID:"alpha")!)?.id == "paul")
         precondition(team.presenceMember(for:member.callContact(tenantID:"beta")!) == nil)

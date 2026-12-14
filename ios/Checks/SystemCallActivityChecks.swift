@@ -15,7 +15,7 @@ struct SystemCallActivityChecks {
                               contacts: contacts, callCapability: video ? .videoCall : .audioCall)
         }
         precondition(SystemCallActivity.contact(from: intent([person("100")]))?.number == "100")
-        precondition(SystemCallActivity.contact(from: intent([person("+43 720 022801")]))?.number == "+43720022801")
+        precondition(SystemCallActivity.contact(from: intent([person("+1 202 555 0133")]))?.number == "+12025550133")
         precondition(SystemCallActivity.contact(from: intent([person("100")], video: true)) == nil)
         precondition(SystemCallActivity.contact(from: intent([person("100"), person("101")])) == nil)
         precondition(SystemCallActivity.contact(from: intent([person("sip:100@example.com")])) == nil)

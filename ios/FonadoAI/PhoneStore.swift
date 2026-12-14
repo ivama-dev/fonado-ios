@@ -138,6 +138,7 @@ final class PhoneStore: ObservableObject {
         catch { manager.show(error.localizedDescription) }
         captureLegacyFavoritesOwner()
         selectFavoriteOwner(nil)
+        manager.resolveConnectedExtension = { [weak self] number in self?.resolveTeamContact(number) }
         manager.resolveContact = { [weak self] number in
             guard let self else { return nil }
             if let match = self.resolveTeamContact(number) { return match }

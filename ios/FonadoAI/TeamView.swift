@@ -199,30 +199,9 @@ private struct TeamContent: View {
                     Text("Noch keine eigenständigen Geräte eingerichtet. Persönliche Geräte bleiben beim Benutzer.").foregroundStyle(.secondary)
                 }
             }
-            Section("KI-Assistenten") {
-                TeamPlannedArea(symbol: "sparkles", description: "Hier findest du später die KI-Assistenten deiner Firma.")
-            }
         }
         .scrollContentBackground(.hidden)
         .refreshable { await customer.refreshTeam() }
-    }
-}
-
-private struct TeamPlannedArea: View {
-    let symbol: String
-    let description: String
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(FonadoStyle.font(.title3)).foregroundStyle(TeamStyle.accent)
-                .frame(width: 42, height: 42)
-                .background(TeamStyle.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Geplant").font(FonadoStyle.font(.headline))
-                Text(description).font(FonadoStyle.font(.subheadline)).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 5)
     }
 }
 
@@ -254,6 +233,251 @@ private struct TeamMemberRow: View {
                     .font(FonadoStyle.font(.caption)).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 5)
+    }
+}
+
+/// Selecting a suggestion never sends a REFER or starts a consultation.
+struct TransferControls: View {
+    @EnvironmentObject private var customer: CustomerAccount
+    @EnvironmentObject private var phone: PhoneStore
+    @ObservedObject var directory: TeamDirectory
+    let callID: UUID
+    let close: () -> Void
+    @State private var query = ""
+    @State private var selected: Contact?
+    @FocusState private var editing: Bool
+
+    private struct Scope: Equatable {
+        let context: TeamContext?
+        let tenantID: String?
+    }
+
+    private var tenantID: String? { customer.activeCloudMembership?.id }
+    private var scope: Scope { Scope(context: directory.context, tenantID: tenantID) }
+    private var ownNumber: String? { customer.activeCloudMembership?.number }
+    private var matches: [TeamMember] {
+        let own = ownNumber
+        return directory.transferMembers(matching: query, tenantID: tenantID, showOnEmpty: true)
+            .filter { $0.number != own }
+    }
+
+    private func number(_ input: String) -> String? {
+        guard let value = try? SIPAccount.normalizedNumber(input.trimmingCharacters(in: .whitespacesAndNewlines)),
+              value != ownNumber else { return nil }
+        return value
+    }
+
+    private func currentChoice(_ contact: Contact) -> Contact? {
+        guard let current = directory.transferChoice(contact, tenantID: tenantID, favorites: phone.favorites),
+              number(current.number) != nil else { return nil }
+        return current
+    }
+
+    private var target: String? {
+        if let selected { return currentChoice(selected).flatMap { number($0.number) } }
+        return number(query)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchField
+            Divider()
+            List {
+                if let selected {
+                    selection(selected)
+                } else {
+                    Section {
+                        suggestions
+                    } header: {
+                        HStack {
+                            Text("Team")
+                            if directory.isLoading && directory.snapshot != nil { ProgressView().controlSize(.small) }
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selected != nil || target != nil { actions }
+            }
+        }
+        .onChange(of: scope) { _, _ in clear() }
+        .task(id: scope) { await loadTeamIfNeeded() }
+    }
+
+    private func loadTeamIfNeeded() async {
+        guard let tenantID, directory.context?.tenantID == tenantID,
+              directory.snapshot == nil, !directory.isLoading else { return }
+        await customer.refreshTeam()
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Name, DW oder Rufnummer", text: Binding(get: { query }, set: {
+                    guard query != $0 else { return }
+                    selected = nil
+                    query = $0
+                }))
+                .font(FonadoStyle.font(.body))
+                .focused($editing)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.done)
+                .onSubmit { editing = false }
+                .accessibilityLabel("Name, Durchwahl oder Rufnummer")
+                if !query.isEmpty {
+                    Button { clear(); editing = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 32, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("Ziel löschen")
+                }
+            }
+            .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 46)
+            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+            if !phone.favorites.isEmpty {
+                Menu {
+                    let favorites = phone.favorites.compactMap(currentChoice)
+                    if favorites.isEmpty { Text("Keine verfügbaren Favoriten") }
+                    ForEach(favorites) { contact in
+                        Button("\(contact.name) · \(contact.number)") { choose(contact) }
+                    }
+                } label: {
+                    Image(systemName: "star.fill").frame(width: 44, height: 44)
+                }.accessibilityLabel("Favorit auswählen")
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    @ViewBuilder private var suggestions: some View {
+        if let tenantID, directory.context?.tenantID != tenantID {
+            Button("Zum Team der aktiven Firma wechseln") { customer.selectTeamTenant(nil) }
+        } else if tenantID == nil {
+            Text("Für die Teamsuche fehlt die aktive Cloud-Nebenstelle. Du kannst eine Nummer eingeben.")
+                .foregroundStyle(.secondary)
+        } else if directory.isLoading && directory.snapshot == nil {
+            ProgressView("Team laden …")
+        } else if directory.snapshot == nil {
+            Text("Team ist gerade nicht verfügbar. Du kannst eine Nummer eingeben.").foregroundStyle(.secondary)
+            Button("Team erneut laden") { Task { await customer.refreshTeam() } }
+        } else {
+            let results = matches
+            if !results.isEmpty {
+                ForEach(results) { member in
+                    Button {
+                        guard let tenantID, let contact = member.callContact(tenantID: tenantID) else { return }
+                        choose(contact)
+                    } label: {
+                        HStack(spacing: 10) {
+                            row(member)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(directory.isLoading)
+                    .accessibilityHint("Als Vermittlungsziel auswählen")
+                }
+            } else if target != nil {
+                Text("Manuell eingegebene Nummer").foregroundStyle(.secondary)
+            } else if let ownNumber, (try? SIPAccount.normalizedNumber(query)) == ownNumber {
+                Text("Du kannst nicht an deine eigene Durchwahl vermitteln.").foregroundStyle(.secondary)
+            } else {
+                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? "Keine weiteren Durchwahlen im Team." : "Kein Teammitglied mit dieser Durchwahl oder diesem Namen.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func selection(_ contact: Contact) -> some View {
+        Section("Ausgewählt") {
+            if directory.isLoading && contact.id.hasPrefix("team:") {
+                ProgressView("Durchwahl prüfen …")
+            } else if let current = currentChoice(contact) {
+                HStack(spacing: 12) {
+                    Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(FonadoStyle.accent)
+                    if let member = directory.transferMember(for: current, tenantID: tenantID) {
+                        row(member)
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(current.name).font(FonadoStyle.font(.headline))
+                            Text(current.number).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                }.accessibilityElement(children: .combine)
+            } else {
+                Label("Dieses Ziel ist nicht mehr verfügbar. Bitte erneut auswählen.", systemImage: "exclamationmark.triangle")
+            }
+            Button("Ziel ändern") { clear(); editing = true }
+        }
+    }
+
+    private func row(_ member: TeamMember) -> some View {
+        let presence = customer.telephonePresence(for: member.id)
+        let status = presence.transferStatus(for: member)
+        let tint: Color = presence.state == "busy" ? .red : presence.state == "unknown" ? .secondary
+            : presence.state == "idle" && status == presence.label ? .green : .orange
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(member.name).font(FonadoStyle.font(.body, weight: .semibold)).foregroundStyle(.primary)
+                HStack(spacing: 6) {
+                    Circle().fill(tint).frame(width: 9, height: 9).accessibilityHidden(true)
+                    Text(status).font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 4)
+            Text("DW " + (member.number ?? "")).font(FonadoStyle.font(.subheadline, weight: .semibold))
+                .monospacedDigit().fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var actions: some View {
+        VStack(spacing: 10) {
+            Divider()
+            if !editing {
+                Text("Bei einer Rückfrage wird dein bisheriges Gespräch gehalten.")
+                    .font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { actionButtons }
+                VStack(spacing: 8) { actionButtons }
+            }.padding(.horizontal, 16).padding(.bottom, 10)
+        }
+        .background(.regularMaterial)
+        .disabled(target == nil || !phone.manager.canTransfer(callID: callID))
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        Button { start(consult: true) } label: {
+            Text("Rückfrage starten").font(FonadoStyle.font(.subheadline, weight: .semibold))
+                .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 46)
+        }.buttonStyle(FonadoCallButtonStyle())
+        Button { start(consult: false) } label: {
+            Text("Direkt vermitteln").font(FonadoStyle.font(.subheadline, weight: .semibold))
+                .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 46)
+        }.buttonStyle(.bordered)
+    }
+
+    private func clear() {
+        selected = nil
+        query = ""
+    }
+
+    private func choose(_ contact: Contact) {
+        guard let current = currentChoice(contact) else { return }
+        selected = current
+        query = current.number
+        editing = false
+    }
+
+    private func start(consult: Bool) {
+        guard let target, phone.manager.canTransfer(callID: callID) else { return }
+        if consult { phone.manager.beginConsultation(target, callID: callID) }
+        else { phone.manager.transferDirect(target, callID: callID) }
+        close()
     }
 }
 

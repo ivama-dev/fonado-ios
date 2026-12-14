@@ -760,7 +760,10 @@ struct DialpadView: View {
     }
 }
 
-enum CallSheet: String, Identifiable { case audio, tones, diagnostics, transfer; var id: String { rawValue } }
+enum CallSheet: Hashable, Identifiable {
+    case audio, tones, diagnostics, transfer(UUID)
+    var id: Self { self }
+}
 
 struct CallView: View {
     @EnvironmentObject private var phone: PhoneStore
@@ -777,7 +780,9 @@ struct CallView: View {
                     }
                     Avatar(contact: call.displayedContact, large: true)
                     Text(call.displayedContact.name).font(FonadoStyle.font(.largeTitle)).multilineTextAlignment(.center)
-                    Text(call.displayedContact.number).foregroundStyle(.secondary)
+                    if call.displayedContact.number != call.displayedContact.name {
+                        Text(call.displayedContact.number).foregroundStyle(.secondary)
+                    }
                     Group {
                         if call.phase == .incoming { Text(phone.manager.acceptingCall ? "Anruf wird angenommen …" : "Eingehender Anruf") }
                         else if call.phase == .connecting { Text("Verbindung wird aufgebaut …") }
@@ -792,7 +797,7 @@ struct CallView: View {
                         VStack(spacing: 12) {
                             Button("Gespräche verbinden") { phone.manager.completeConsultation() }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(phone.manager.consultation?.phase != .active || phone.manager.transferPending)
+                                .disabled(!phone.manager.canCompleteConsultation)
                             Button("Zurück zum ersten Gespräch") { phone.manager.returnToOriginal() }
                                 .disabled(phone.manager.transferPending)
                         }.padding(16).frame(maxWidth: .infinity)
@@ -800,13 +805,18 @@ struct CallView: View {
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 85), spacing: 12)], spacing: 24) {
                         callButton("Stumm", symbol: call.isMuted ? "mic.slash.fill" : "mic", selected: call.isMuted) { phone.toggleMute() }
-                        callButton(phone.audioName, symbol: phone.audioDevices.first { $0.id == phone.selectedAudioID }?.symbol ?? "speaker.wave.2") { sheet = .audio }
+                            .disabled(call.phase != .active)
+                        callButton(phone.audioName, symbol: phone.audioDevices.first { $0.id == phone.selectedAudioID }?.symbol ?? "speaker.wave.2",
+                                   selected: phone.selectedAudioID == "speaker") { sheet = .audio }
+                            .accessibilityLabel("Audioausgabe ändern")
+                            .accessibilityValue(phone.selectedAudioID == nil ? "" : phone.audioName)
                         callButton("Tastatur", symbol: "circle.grid.3x3") { sheet = .tones }
+                            .disabled(call.phase != .active)
                         callButton(call.isHeld ? "Fortsetzen" : "Halten", symbol: call.isHeld ? "play" : "pause", selected: call.isHeld) { phone.toggleHold() }
-                            .disabled(phone.manager.consultation != nil || phone.manager.transferPending || phone.manager.consultationPending)
-                        callButton("Vermitteln", symbol: "arrow.triangle.branch") { sheet = .transfer }
+                            .disabled(call.phase != .active || phone.manager.consultation != nil || phone.manager.transferPending || phone.manager.consultationPending)
+                        callButton("Vermitteln", symbol: "arrow.triangle.branch") { sheet = .transfer(call.id) }
                             .disabled(!phone.manager.canTransfer)
-                    }.padding(.vertical, 30).disabled(call.phase != .active)
+                    }.padding(.vertical, 30).disabled(call.phase == .ending)
                     if call.phase == .incoming {
                         Button { phone.answer() } label: {
                             HStack {
@@ -829,7 +839,7 @@ struct CallView: View {
         .onChange(of: phone.manager.controlledCall?.phase) { _, phase in if phase == .ending { sheet = nil } }
         .sheet(item: $sheet) { item in
             switch item {
-            case .transfer: TransferSheet()
+            case .transfer(let callID): TransferSheet(callID: callID)
             case .audio: AudioSheet()
             case .tones: ToneSheet()
             case .diagnostics: NavigationStack { DiagnosticsView(diagnostics: phone.diagnostics) }
@@ -858,7 +868,10 @@ struct AudioSheet: View {
             List {
                 Section {
                     ForEach(phone.audioDevices) { route in
-                        Button { phone.setAudio(route.id) } label: {
+                        Button {
+                            phone.setAudio(route.id)
+                            if phone.manager.defersAudioSelection { dismiss() }
+                        } label: {
                             HStack {
                                 Label(route.name, systemImage: route.symbol)
                                     .foregroundStyle(phone.selectedAudioID == route.id ? FonadoStyle.accent : .primary)
@@ -868,11 +881,15 @@ struct AudioSheet: View {
                                 }
                             }
                         }
+                        .disabled(!route.isSelectable)
                     }
                     if phone.audioDevices.isEmpty { Text("Kein Audioausgang verfügbar") }
                 }
                 if let notice = phone.notice { Text(notice).foregroundStyle(.secondary) }
-                Text("Der Haken zeigt, wo du dein Gespräch hörst.").font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
+                Text(phone.manager.defersAudioSelection
+                     ? "Deine Auswahl gilt für dieses Gespräch. Der Klingelton bleibt unverändert."
+                     : "Der Haken zeigt, wo du dein Gespräch hörst.")
+                    .font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
             }
             .navigationTitle("Audioausgabe").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
@@ -973,31 +990,14 @@ struct RecentCallGroupDetails: View {
 }
 
 struct TransferSheet: View {
-    @EnvironmentObject private var phone: PhoneStore
+    let callID: UUID
+    @EnvironmentObject private var customer: CustomerAccount
     @Environment(\.dismiss) private var dismiss
-    @State private var number = ""
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Ziel") {
-                    TextField("Durchwahl oder Telefonnummer", text: $number).keyboardType(.phonePad)
-                    if !phone.favorites.isEmpty {
-                        Menu("Favorit auswählen") {
-                            ForEach(phone.favorites) { contact in
-                                Button("\(contact.name) · \(contact.number)") { number = contact.number }
-                            }
-                        }
-                    }
-                }
-                Section {
-                    Button("Erst Rücksprache halten") { phone.manager.beginConsultation(number); dismiss() }
-                    Button("Direkt vermitteln") { phone.manager.transferDirect(number); dismiss() }
-                } footer: {
-                    Text("Bei Rücksprache wird dein bisheriges Gespräch gehalten. Danach kannst du verbinden oder zum ursprünglichen Gespräch zurückkehren.")
-                }.disabled(number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !phone.manager.canTransfer)
-            }
-            .navigationTitle("Vermitteln").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } } }
+            TransferControls(directory: customer.teamDirectory, callID: callID) { dismiss() }
+                .navigationTitle("Vermitteln").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } } }
         }.tint(FonadoStyle.accent)
     }
 }

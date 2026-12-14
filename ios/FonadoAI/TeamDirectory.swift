@@ -65,6 +65,54 @@ final class TeamDirectory: ObservableObject {
         }
     }
 
+    // A user can browse a different company in Team. Only the phone's company
+    // can supply extension targets for the active call.
+    func transferMembers(matching query: String, tenantID: String?, showOnEmpty: Bool = false) -> [TeamMember] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard showOnEmpty || !terms.isEmpty, let context, context.tenantID == tenantID,
+              let snapshot, snapshot.tenantID == context.tenantID else { return [] }
+        let matches = snapshot.members.filter { member in
+            guard member.id != context.accountID, let number = member.number else { return false }
+            return terms.allSatisfy { term in
+                number.hasPrefix(term) || member.name.localizedStandardContains(term)
+            }
+        }
+        func rank(_ member: TeamMember) -> Int {
+            guard let term = terms.first else { return 0 }
+            if member.number == term { return 0 }
+            if member.number?.hasPrefix(term) == true ||
+                member.name.range(of: term, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil { return 1 }
+            return 2
+        }
+        return matches.sorted {
+            let left = rank($0), right = rank($1)
+            if left != right { return left < right }
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    // Re-check the identity and number on submission. A refresh can remove a
+    // person or reassign their extension while the picker is open.
+    func transferMember(for contact: Contact, tenantID: String?) -> TeamMember? {
+        guard let context, context.tenantID == tenantID, let snapshot,
+              let member = snapshot.presenceMember(for: contact), member.id != context.accountID,
+              member.number == contact.number, member.callContact(tenantID: context.tenantID)?.id == contact.id
+        else { return nil }
+        return member
+    }
+
+    // A selected team favorite must resolve to the same person and extension.
+    // Never reinterpret a stale selection as a manually typed number.
+    func transferChoice(_ contact: Contact, tenantID: String?, favorites: [Contact]) -> Contact? {
+        if contact.id.hasPrefix("team:") {
+            guard !isLoading, let tenantID,
+                  let member = transferMember(for: contact, tenantID: tenantID) else { return nil }
+            return member.callContact(tenantID: tenantID)
+        }
+        return favorites.contains(contact) ? contact : nil
+    }
+
     func members(matching query: String) -> [TeamMember] {
         (snapshot?.members ?? []).filter { $0.matches(query) }.sorted {
             let order = $0.name.localizedStandardCompare($1.name)

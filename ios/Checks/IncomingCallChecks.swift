@@ -67,9 +67,9 @@ struct IncomingCallChecks {
     static func main() {
         do {
             let f = IncomingFixture()
-            let payload = f.cloudPayload(number: "+43720700100")
+            let payload = f.cloudPayload(number: "+12025550132")
             f.coordinator.receivePush(payload) { f.completedPush += 1 }
-            precondition(f.reporter.reportedContacts.first??.number == "+43720700100",
+            precondition(f.reporter.reportedContacts.first??.number == "+12025550132",
                          "Initial native report must contain the number before any SIP INVITE")
             f.coordinator.remoteEnded(callID: String(repeating:"c",count:32))
             precondition(f.reporter.ends == [f.uuid] && f.forwarded.isEmpty && f.completedPush == 1,

@@ -251,7 +251,11 @@ final class CustomerAccount: ObservableObject {
     private var phoneObservation: AnyCancellable?
     private var availabilityPolling: Task<Void,Never>?
     @Published private(set) var challenge = ""
-    @Published private(set) var pushStatus = "VoIP-Gerätetoken ausstehend · Hintergrundanrufe noch nicht aktiv"
+    @Published private(set) var pushStatus = "Telefonie wird geprüft …"
+    @Published private(set) var deviceLimitTenantID: String?
+    var deviceLimitMembership: CloudMembership? {
+        cloudMemberships.first { $0.id == deviceLimitTenantID }
+    }
     private var token = ""
     private var rememberedSession: RememberedCustomerSession?
     private var loginGeneration = UUID()
@@ -399,6 +403,8 @@ final class CustomerAccount: ObservableObject {
         teamContext = nil; availability = nil; availabilityMessage = ""; teamTenantChoice = nil; teamSessionID = UUID()
         token = value; signedIn = true
         accountLoaded = false
+        deviceLimitTenantID = nil
+        pushStatus = "Telefonie wird geprüft …"
     }
     private func saveToken(_ value: String) throws {
         try storeCredential(Data(value.utf8))
@@ -440,7 +446,8 @@ final class CustomerAccount: ObservableObject {
         defer { if loginGeneration == generation { renewalTask = nil } }
         try await task.value
     }
-    private struct Failure: Decodable { let error: String }
+    private struct Failure: Decodable { let error: String; let code: String? }
+    private enum ProvisioningError: Error { case deviceLimitReached }
     private func request<T: Decodable>(_ path: String, body: [String: String]? = nil) async throws -> T {
         try await requestData(path, bodyData: body.map { try JSONEncoder().encode($0) })
     }
@@ -469,7 +476,11 @@ final class CustomerAccount: ObservableObject {
                 }
                 clearSession(); try? phone?.unregister()
             }
-            let text = (try? JSONDecoder().decode(Failure.self, from: data).error) ?? "Kontodienst vorübergehend nicht erreichbar."
+            let failure = try? JSONDecoder().decode(Failure.self, from: data)
+            if cloud, path == "device-configuration", http.statusCode == 409, failure?.code == "device_limit_reached" {
+                throw ProvisioningError.deviceLimitReached
+            }
+            let text = failure?.error ?? "Kontodienst vorübergehend nicht erreichbar."
             if cloud && path == "favorites" && http.statusCode == 409 { throw FavoriteError.serverConflict }
             if cloud && path == "addressbook/lookup" && http.statusCode == 429 {
                 throw LDAPAddressBookError.rateLimited
@@ -561,6 +572,7 @@ final class CustomerAccount: ObservableObject {
             updateTeamContext()
             updateAddressBookContext()
             cloudMessage = "Cloud-Kundenbereich konnte nicht geladen werden. Bitte erneut aktualisieren."
+            if signedIn { pushStatus = "Telefonie konnte nicht geprüft werden. Tippe auf „Status aktualisieren“." }
         }
     }
     func refresh() async {
@@ -575,23 +587,32 @@ final class CustomerAccount: ObservableObject {
         pushStatus = "Erreichbar, solange Fonado läuft und dein Mac wach ist."
         return
         #else
-        guard signedIn, !token.isEmpty, !accountDeletionPending else { return }
-        if let phone, let selection = UserDefaults.standard.dictionary(forKey: cloudSelectionKey) as? [String: String],
-           selection["endpoint_id"] == phone.account.username {
-            await enrollCloudPush(selection, phone: phone)
-        } else {
-            pushStatus = "Bitte zuerst deine Fonado-Cloud-Nebenstelle einrichten."
+        // PushKit may deliver its token before either account summary or SIP
+        // provisioning has completed. Those paths own the setup status and retry.
+        guard signedIn, accountLoaded, !token.isEmpty, !accountDeletionPending,
+              let phone, let selection = cloudSelection, let membership = activeCloudMembership,
+              !membership.trial.expired, membership.trial.telephony_status == "internal_ready" else { return }
+        guard pushToken != nil else {
+            pushStatus = "VoIP-Gerätetoken ausstehend · Hintergrundanrufe noch nicht aktiv"
+            return
         }
+        await enrollCloudPush(selection, phone: phone)
         #endif
     }
     private func enrollCloudPush(_ selection: [String: String], phone: PhoneStore) async {
         guard !cloudEnrollmentInFlight, let pushToken, let tenant = selection["tenant_id"],
               let endpoint = selection["endpoint_id"], selection["account_id"] == accountID else { return }
         let enrollmentLogin = token
+        let enabled = !phone.doNotDisturb && phone.cloudAutomaticRegistration
+        func stillCurrent() -> Bool {
+            signedIn && !accountDeletionPending && token == enrollmentLogin && self.pushToken == pushToken
+                && cloudSelection == selection && phone.account.username == endpoint
+                && enabled == (!phone.doNotDisturb && phone.cloudAutomaticRegistration)
+        }
         cloudEnrollmentInFlight = true
         defer {
             cloudEnrollmentInFlight = false
-            if signedIn, cloudSelection != selection {
+            if signedIn, !stillCurrent() {
                 Task { await self.enrollDeviceIfReady() }
             }
         }
@@ -610,15 +631,13 @@ final class CustomerAccount: ObservableObject {
         do {
             let data = try JSONEncoder().encode(Enrollment(tenant_id: tenant, device_id: deviceID,
                 endpoint_id: endpoint, push_token: pushToken.map { String(format: "%02x", $0) }.joined(),
-                environment: environment, enabled: !phone.doNotDisturb && phone.cloudAutomaticRegistration))
+                environment: environment, enabled: enabled))
             let result: Result = try await requestData("push/device", bodyData: data, cloud: true)
-            guard signedIn, token == enrollmentLogin, result.status == "registered",
-                  cloudSelection?["tenant_id"] == tenant, cloudSelection?["endpoint_id"] == endpoint,
-                  phone.account.username == endpoint else { return }
+            guard stillCurrent(), result.status == "registered" else { return }
             try phone.enableCloudPush(tenantID: tenant, deviceID: deviceID, endpointID: endpoint)
-            pushStatus = result.enabled ? "Cloud-Push angemeldet · Erreichbarkeit im Pilot testen" : "Cloud-Push vorbereitet · Versand noch nicht aktiv"
+            pushStatus = result.enabled ? "Für Hintergrundanrufe angemeldet" : "Cloud-Push vorbereitet · Versand noch nicht aktiv"
         } catch {
-            guard signedIn, token == enrollmentLogin else { return }
+            guard stillCurrent() else { return }
             pushStatus = "Cloud-Push noch nicht bereit: \(error.localizedDescription)"
         }
     }
@@ -1028,6 +1047,7 @@ final class CustomerAccount: ObservableObject {
             if phone.busy {
                 deferredCloudSetup = true
                 cloudMessage = "Deine Nebenstelle wird nach dem laufenden Gespräch eingerichtet."
+                pushStatus = cloudMessage
                 return
             }
             do { try await configureCloud(membership, phone: phone) }
@@ -1038,8 +1058,10 @@ final class CustomerAccount: ObservableObject {
             await enrollDeviceIfReady()
         case .chooseCompany:
             cloudMessage = "Wähle einmal, mit welcher Firma du auf diesem Gerät telefonieren möchtest."
+            pushStatus = "Wähle deine Firma im Cloud-Kundenbereich."
         case .waiting:
-            break
+            deviceLimitTenantID = nil
+            pushStatus = "Die Telefonie ist noch nicht eingerichtet. Prüfe den Status im Cloud-Kundenbereich."
         }
     }
     func applyCloud(_ membership: CloudMembership, to phone: PhoneStore) async {
@@ -1059,7 +1081,14 @@ final class CustomerAccount: ObservableObject {
         guard !phone.busy else { throw PhoneError.message("Bitte zuerst das Gespräch beenden.") }
         let owner = accountID, login = token
         configuringTenantID = membership.id
-        defer { configuringTenantID = nil }
+        deviceLimitTenantID = nil
+        pushStatus = "Deine Nebenstelle wird eingerichtet …"
+        defer {
+            configuringTenantID = nil
+            if signedIn, accountID == owner, activeCloudMembership == nil, deviceLimitTenantID == nil {
+                pushStatus = "Die Einrichtung ist noch nicht abgeschlossen. Prüfe den Status im Cloud-Kundenbereich."
+            }
+        }
         struct Request: Encodable {
             let tenant_id, device_id: String
             let capabilities = ["fonoo.cloud.v1", "srtp.required"]
@@ -1075,7 +1104,14 @@ final class CustomerAccount: ObservableObject {
         for attempt in 0..<10 {
             try Task.checkCancellation()
             guard signedIn, accountID == owner, token == login else { throw CancellationError() }
-            let result: CloudDeviceConfiguration = try await requestData("device-configuration", bodyData: body, cloud: true)
+            let result: CloudDeviceConfiguration
+            do {
+                result = try await requestData("device-configuration", bodyData: body, cloud: true)
+            } catch ProvisioningError.deviceLimitReached {
+                guard signedIn, accountID == owner, token == login else { throw CancellationError() }
+                deviceLimitTenantID = membership.id
+                throw PhoneError.message("Gerätelimit erreicht. Unter „Erreichbarkeit“ kannst du die Einrichtung erneut versuchen.")
+            }
             guard signedIn, accountID == owner, token == login else { throw CancellationError() }
             if let configuration = try result.validated(tenantID: membership.id, deviceID: deviceID) {
                 guard !phone.busy else {
@@ -1136,12 +1172,37 @@ final class CustomerAccount: ObservableObject {
         token = ""; signedIn = false; status = ""; company = ""; challenge = ""; code = ""
         accountID = ""; revision = 0
         cloudMemberships = []; pictureThumbnail = nil; cloudMessage = ""
-        pushStatus = "VoIP-Gerätetoken ausstehend · Hintergrundanrufe noch nicht aktiv"
+        deviceLimitTenantID = nil
+        pushStatus = "Telefonie wird geprüft …"
     }
     func signOut() async {
         await perform {
-            defer { try? phone?.unregister(); clearSession() }
-            let _: [String: String] = try await request("logout", body: ["device_id": deviceID])
+            guard signedIn, !accountDeletionPending else { return }
+            guard phone?.busy != true else { throw PhoneError.message("Bitte zuerst das Gespräch beenden.") }
+            // Only explicit sign-out retires a device. Stop SIP, push and automatic
+            // reconnect before the server revokes this installation's credentials.
+            defer { clearSession() }
+            var localCleanupFailed = false
+            do { try phone?.forgetAccount() } catch { localCleanupFailed = true }
+            do {
+                guard !token.isEmpty, UUID(uuidString: deviceID) != nil,
+                      rememberedSession.map({ $0.device_id == deviceID }) ?? true else {
+                    throw CancellationError()
+                }
+                let reply: [String: String] = try await request("logout", body: ["device_id": deviceID])
+                switch reply["device"] {
+                case "unverified":
+                    message = "Abgemeldet. Dieses Gerät konnte nicht eindeutig zugeordnet werden. Bitte prüfe deine Geräte im Kundenbereich."
+                case "pending":
+                    message = "Abgemeldet. Dieses Gerät wird nach Ende des laufenden Gesprächs aus deinem Profil entfernt."
+                default: break // Removed, or a server without a device result.
+                }
+            } catch {
+                throw PhoneError.message("Lokal abgemeldet. Die Entfernung dieses Geräts wurde nicht bestätigt. Bitte prüfe deine Geräte im Kundenbereich.")
+            }
+            if localCleanupFailed {
+                message += (message.isEmpty ? "Abgemeldet. " : " ") + "Die lokalen Telefoniedaten konnten nicht vollständig bereinigt werden."
+            }
         }
     }
     func requestAccountDeletion(confirmation: String) async {
@@ -1326,13 +1387,25 @@ struct CustomerAccountView: View {
                     Link("Firma und Benutzer verwalten", destination: URL(string: "https://app.fonado.ai/kunden/")!)
                     Button("Status aktualisieren") { Task { await customer.refresh() } }
                 }
-                Section("Erreichbarkeit") { Text(customer.pushStatus).font(FonadoStyle.font(.subheadline)) }
+                Section("Erreichbarkeit") {
+                    if let membership = customer.deviceLimitMembership {
+                        Label("Gerätelimit erreicht", systemImage: "exclamationmark.triangle")
+                        Text("Für dein Konto sind bereits fünf App-Geräte aktiv. Melde dich auf einem nicht mehr verwendeten Gerät ab oder entferne es im Kundenbereich. Versuche danach die Einrichtung für \(membership.name) erneut.")
+                            .font(FonadoStyle.font(.subheadline))
+                        Link("Kundenbereich öffnen", destination: URL(string: "https://app.fonado.ai/kunden/")!)
+                        Button("Einrichtung erneut versuchen") {
+                            Task { await customer.applyCloud(membership, to: phone) }
+                        }.disabled(phone.busy || phone.connectionRestarting)
+                    } else {
+                        Text(customer.pushStatus).font(FonadoStyle.font(.subheadline))
+                    }
+                }
                 Section("Verbindung") {
                     NavigationLink("Diagnose und SIP-Protokolle") { DiagnosticsView(diagnostics: phone.diagnostics) }
                 }
                 Section {
-                    Button("Vom Fonado-Konto abmelden") { Task { await customer.signOut() } }
-                } footer: { Text("Die Telefonie wird auf diesem iPhone abgemeldet. Deine Firma und Benutzer bleiben bestehen.") }
+                    Button("Vom Fonado-Konto abmelden") { Task { await customer.signOut() } }.disabled(phone.busy)
+                } footer: { Text("Bei erfolgreicher Abmeldung wird dieses iPhone aus deinem Profil entfernt. Deine anderen Geräte bleiben angemeldet.") }
                 Section {
                     NavigationLink { CustomerAccountDeletionView() } label: {
                         Label("Konto löschen", systemImage: "person.crop.circle.badge.minus").foregroundStyle(.red)

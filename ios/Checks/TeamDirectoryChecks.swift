@@ -47,12 +47,67 @@ struct TeamDirectoryChecks {
         precondition(directory.members(matching: "101").map(\.id) == ["anna"])
         precondition(!directory.isLoading && directory.errorMessage == nil)
 
+        let david = TeamMember(id: "d", name: "Dávid Berger", email: "d@example.at", number: "510", personalDeviceCount: 1, personalDevices: [])
+        let selfMember = TeamMember(id: "owner", name: "David Owner", email: "o@example.at", number: "511", personalDeviceCount: 1, personalDevices: [])
+        let noNumber = TeamMember(id: "n", name: "David Other", email: "n@example.at", number: nil, personalDeviceCount: 0, personalDevices: [])
+        let team = TeamSnapshot(schemaVersion: 1, tenantID: "alpha", tenantName: "Alpha", revision: 4, selfUserID: "owner",
+                                members: [selfMember, noNumber, david, anna])
+        await directory.refresh { team }
+        for query in ["dav", "DÁV", "51", "berg 510", "  David  "] {
+            precondition(directory.transferMembers(matching: query, tenantID: "alpha") == [david])
+        }
+        precondition(directory.transferMembers(matching: "dav", tenantID: "beta").isEmpty)
+        precondition(directory.transferMembers(matching: "", tenantID: "alpha").isEmpty)
+        for blank in ["", "  "] {
+            precondition(directory.transferMembers(matching: blank, tenantID: "alpha", showOnEmpty: true) == [anna, david])
+            precondition(directory.transferMembers(matching: blank, tenantID: "beta", showOnEmpty: true).isEmpty)
+            precondition(directory.transferMembers(matching: blank, tenantID: nil, showOnEmpty: true).isEmpty)
+        }
+        let selected = david.callContact(tenantID: "alpha")!
+        precondition(directory.transferMember(for: selected, tenantID: "alpha") == david)
+        precondition(directory.transferMember(for: selected, tenantID: "beta") == nil)
+        precondition(directory.transferMember(for: selfMember.callContact(tenantID: "alpha")!, tenantID: "alpha") == nil)
+        let stale = Contact(id: selected.id, name: selected.name, role: selected.role, number: "512")
+        precondition(directory.transferMember(for: stale, tenantID: "alpha") == nil)
+        let foreign = david.callContact(tenantID: "beta")!
+        let own = selfMember.callContact(tenantID: "alpha")!
+        let external = Contact(id: "external", name: "Extern", role: "", number: "+43123456789")
+        let favorites = [selected, stale, foreign, own, external]
+        precondition(directory.transferChoice(selected, tenantID: "alpha", favorites: []) == selected)
+        precondition(directory.transferChoice(selected, tenantID: "beta", favorites: favorites) == nil)
+        for invalid in [foreign, own, stale] {
+            precondition(directory.transferChoice(invalid, tenantID: "alpha", favorites: favorites) == nil)
+        }
+        precondition(directory.transferChoice(external, tenantID: nil, favorites: favorites) == external)
+        precondition(directory.transferChoice(external, tenantID: "alpha", favorites: []) == nil)
+
+        // The entire team remains accessible in a scrollable picker. A reassigned
+        // extension must not turn a selected person into a call to someone else.
+        let others = (0..<8).map { index in
+            TeamMember(id: "other\(index)", name: "Test \(index)", email: "test\(index)@example.invalid",
+                       number: String(510 + index), personalDeviceCount: 1, personalDevices: [])
+        }
+        await directory.refresh {
+            TeamSnapshot(schemaVersion: 1, tenantID: "alpha", tenantName: "Alpha", revision: 5, selfUserID: "owner",
+                         members: [snapshot.members[1]] + others)
+        }
+        precondition(directory.transferMembers(matching: "", tenantID: "alpha", showOnEmpty: true) == others)
+        precondition(directory.transferMembers(matching: "510", tenantID: "alpha", showOnEmpty: true) == [others[0]])
+        precondition(directory.transferChoice(selected, tenantID: "alpha", favorites: favorites) == nil)
+        await directory.refresh { snapshot }
+        precondition(directory.transferMember(for: selected, tenantID: "alpha") == nil)
+        precondition(directory.transferChoice(selected, tenantID: "alpha", favorites: favorites) == nil)
+        print("PASS: transfer picker lists all eligible colleagues, filters by name or extension and rejects stale or foreign selections")
+
         // A different tenant/login invalidates rows synchronously, including delayed old responses.
         var reply: CheckedContinuation<TeamSnapshot, Error>?
         let oldRequest = Task { @MainActor in
             await directory.refresh { try await withCheckedThrowingContinuation { reply = $0 } }
         }
         while reply == nil { await Task.yield() }
+        let annaContact = anna.callContact(tenantID: "alpha")!
+        precondition(directory.transferChoice(annaContact, tenantID: "alpha", favorites: [annaContact]) == nil)
+        precondition(directory.transferChoice(external, tenantID: "alpha", favorites: favorites) == external)
         directory.setContext(TeamContext(tenantID: "beta", accountID: "owner", sessionID: UUID()))
         precondition(directory.snapshot == nil && !directory.isLoading)
         reply?.resume(returning: snapshot)
@@ -72,6 +127,8 @@ struct TeamDirectoryChecks {
 
         await directory.refresh { throw TeamDirectoryError.invalidResponse }
         precondition(directory.snapshot == nil && directory.errorMessage != nil && !directory.isLoading)
+        precondition(directory.transferMembers(matching: "", tenantID: "alpha", showOnEmpty: true).isEmpty)
+        precondition(directory.transferChoice(annaContact, tenantID: "alpha", favorites: [annaContact]) == nil)
         await directory.refresh { throw CancellationError() }
         precondition(!directory.isLoading)
         await directory.refresh { snapshot }

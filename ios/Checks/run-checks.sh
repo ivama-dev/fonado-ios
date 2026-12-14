@@ -27,6 +27,7 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/IncomingCallCoordinator.swift Checks/IncomingCallChecks.swift -o "$CHECK_BUILD_DIR/IncomingCallChecks"
 "$CHECK_BUILD_DIR/IncomingCallChecks"
 plutil -lint FonadoAI.xcodeproj/project.pbxproj
+python3 Checks/privacy-manifest-checks.py
 
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift Checks/CallHistoryChecks.swift -o "$CHECK_BUILD_DIR/CallHistoryChecks"
