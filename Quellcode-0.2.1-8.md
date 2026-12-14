@@ -1,6 +1,6 @@
-# Fonado für iOS 0.2.1 (7)
+# Fonado für iOS 0.2.1 (8)
 
-Im [Quellstand zu Version 0.2.1 (7)](https://github.com/ivama-dev/fonado-ios/tree/release/ios-0.2.1-7-transfer) findest du App-Code, Assets, Build-Konfiguration und Prüfungen. Die App-Quellen stehen unter GNU AGPL v3 oder später. Lizenztexte und Hinweise zu den Komponenten stehen in [LICENSE](LICENSE), [NOTICE.md](NOTICE.md) und [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Im [Quellstand zu Version 0.2.1 (8)](https://github.com/ivama-dev/fonado-ios/tree/release/ios-0.2.1-8-transfer) findest du App-Code, Assets, Build-Konfiguration und Prüfungen. Die App-Quellen stehen unter GNU AGPL v3 oder später. Lizenztexte und Hinweise zu den Komponenten stehen in [LICENSE](LICENSE), [NOTICE.md](NOTICE.md) und [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Änderungen
 
@@ -10,7 +10,7 @@ Im [Quellstand zu Version 0.2.1 (7)](https://github.com/ivama-dev/fonado-ios/tre
 
 ## Bauen und prüfen
 
-Das Projekt verwendet Xcode 27.2 mit iOS-SDK 27.2 und unterstützt iOS ab Version 17. Im Target `FonadoAI` sind `MARKETING_VERSION=0.2.1` und `CURRENT_PROJECT_VERSION=7` gesetzt. Führe diese Befehle im Stammordner des Repositorys aus.
+Das Projekt verwendet Xcode 27.2 mit iOS-SDK 27.2 und unterstützt iOS ab Version 17. Im Target `FonadoAI` sind `MARKETING_VERSION=0.2.1` und `CURRENT_PROJECT_VERSION=8` gesetzt. Führe diese Befehle im Stammordner des Repositorys aus.
 
 ```sh
 bash ios/Checks/run-checks.sh

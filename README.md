@@ -2,11 +2,11 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
-## Version 0.2.1 (7)
+## Version 0.2.1 (8)
 
 Beim Vermitteln kannst du dein Team nach Namen oder Durchwahl durchsuchen und den Telefonstatus prüfen. Du wählst zuerst das Ziel und entscheidest dann zwischen Rückfrage und direktem Vermitteln. Die App übernimmt die Audioauswahl schon beim Klingeln und berücksichtigt beim Abmelden das Gerät dieser Installation.
 
-[Alle Änderungen, Buildanleitung und Quellverweise zu 0.2.1 (7)](Quellcode-0.2.1-7.md)
+[Alle Änderungen, Buildanleitung und Quellverweise zu 0.2.1 (8)](Quellcode-0.2.1-8.md)
 
 ## Bauen und prüfen
 
