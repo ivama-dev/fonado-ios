@@ -10,6 +10,7 @@ enum FonadoStyle {
     static let yellowGreen = Color(red: 200 / 255, green: 215 / 255, blue: 65 / 255)
     static let anthracite = Color(red: 55 / 255, green: 55 / 255, blue: 55 / 255)
     static let ink = Color("BrandInk")
+    static let secondaryInk = ink.opacity(0.75)
     static let background = Color("BrandBackground")
     static let surface = Color("BrandSurface")
     static let brandGradient = LinearGradient(colors: [ink, ink], startPoint: .top, endPoint: .bottom)
@@ -924,46 +925,122 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fonado.startTab") private var startTab = HomeTab.favorites.rawValue
     @State private var showAvailability = false
+
+    private var displayedMembership: CloudMembership? {
+        customer.activeCloudMembership ?? (customer.cloudMemberships.count == 1 ? customer.cloudMemberships.first : nil)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    NavigationLink { CustomerAccountView() } label: { Label("Fonado-Konto", systemImage: "person.crop.circle") }
+                    NavigationLink { CustomerAccountView() } label: {
+                        if customer.signedIn {
+                            AccountIdentity {
+                                Text("Fonado-Konto").font(FonadoStyle.font(.headline))
+                                if !customer.email.isEmpty {
+                                    Text(customer.email).font(FonadoStyle.font(.subheadline)).foregroundStyle(FonadoStyle.secondaryInk)
+                                }
+                                if let firm = displayedMembership {
+                                    Text(firm.name + (firm.number.map { " · Nebenstelle \($0)" } ?? ""))
+                                        .font(FonadoStyle.font(.footnote, weight: .semibold)).foregroundStyle(FonadoStyle.accent)
+                                }
+                            }
+                        } else {
+                            Label("Bei Fonado anmelden", systemImage: "person.crop.circle")
+                        }
+                    }
                 }
-                Section("Telefonie") {
-                    LabeledContent("Status", value: phone.registration.label)
+                Section {
+                    LabeledContent {
+                        Text(phone.registration.displayLabel)
+                            .foregroundStyle(phone.registration == .registered ? FonadoStyle.accent : FonadoStyle.secondaryInk)
+                    } label: {
+                        Label("Status", systemImage: phone.registration.displaySymbol)
+                    }
                     if customer.teamContext != nil {
                         Button { showAvailability = true } label: {
-                            Label("Anrufprofile & Rufteams", systemImage: "person.crop.circle.badge.clock")
+                            Label("Anrufprofile & Rufteams", systemImage: "person.2")
+                                .foregroundStyle(FonadoStyle.accent)
                         }
                     } else {
-                        Toggle("Nicht stören", isOn: $phone.doNotDisturb)
+                        Toggle(isOn: $phone.doNotDisturb) { Label("Nicht stören", systemImage: "moon") }
                     }
                     NavigationLink { CallForwardingView() } label: {
                         Label("Anrufumleitung", systemImage: "arrowshape.turn.up.right")
                     }
-                }
+                } header: { SettingsHeader("Telefonie") }
                 Section {
-                    Picker("Startansicht", selection: $startTab) {
+                    Picker(selection: $startTab) {
                         Text("Favoriten").tag(HomeTab.favorites.rawValue)
                         Text("Wählpad").tag(HomeTab.keypad.rawValue)
                         Text("Team").tag(HomeTab.team.rawValue)
+                    } label: { Label("Startansicht", systemImage: "house") }
+                } header: { SettingsHeader("App") } footer: {
+                    Text(startTab == HomeTab.favorites.rawValue
+                         ? "Gilt ab dem nächsten Start. Ohne Favoriten öffnet sich das Wählpad."
+                         : "Die Auswahl gilt ab dem nächsten App-Start.")
+                        .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
+                }
+                Section {
+                    PrivacyPolicyLink()
+                    DisclosureGroup {
+                        Text("Damit Gespräche mehr bewegen.").font(FonadoStyle.font(.headline))
+                        Text("Mit Cloud-Push erreichen dich Anrufe auch bei geschlossener App. Fonado speichert deine Favoriten und die letzten 100 abgeschlossenen Anrufe auf diesem iPhone.")
+                            .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
+                    } label: { Label("Über Fonado", systemImage: "info.circle") }
+                } footer: {
+                    VStack(spacing: 2) {
+                        FonadoWordmark(width: 104)
+                        Text(Self.versionLabel)
+                            .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
                     }
-                } footer: { Text("Gilt beim nächsten App-Start. Ohne Favoriten öffnet sich das Wählpad.") }
-                Section("Damit Gespräche mehr bewegen.") {
-                    FonadoWordmark()
-                    Text("Fonado v0.1 · Cloud-Telefonie")
-                    Text("Mit aktiviertem Cloud-Push erreichen dich Anrufe auch bei geschlossener App. Die letzten 100 abgeschlossenen Anrufe und deine Favoriten bleiben lokal auf diesem iPhone gespeichert.")
-                        .font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.top, 10)
                 }
-                Section("Datenschutz") {
-                    Link("Datenschutzerklärung", destination: URL(string: "https://fonado.ai/datenschutz/")!)
-                }
-            }.scrollContentBackground(.hidden).background(FonadoStyle.background)
-                .navigationTitle("Fonado").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+            }
+            .listSectionSpacing(16)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .scrollContentBackground(.hidden).background(FonadoStyle.background)
+            .navigationTitle("Einstellungen").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
         .sheet(isPresented: $showAvailability) { AvailabilityView() }
+    }
+
+    private static let versionLabel: String = {
+        let bundle = Bundle.main
+        guard let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              !version.isEmpty else { return "Cloud-Telefonie" }
+        if let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String, !build.isEmpty {
+            return "Version \(version) (\(build)) · Cloud-Telefonie"
+        }
+        return "Version \(version) · Cloud-Telefonie"
+    }()
+}
+
+extension RegistrationStatus {
+    var displayLabel: String { self == .registered ? "Verbunden" : label }
+    var displaySymbol: String { self == .registered ? "checkmark.circle.fill" : "phone" }
+}
+
+struct SettingsHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        Text(title).font(FonadoStyle.font(.subheadline, weight: .semibold)).foregroundStyle(FonadoStyle.secondaryInk)
+    }
+}
+
+struct PrivacyPolicyLink: View {
+    var body: some View {
+        Link(destination: URL(string: "https://fonado.ai/datenschutz/")!) {
+            HStack {
+                Label("Datenschutzerklärung", systemImage: "hand.raised")
+                Spacer()
+                Image(systemName: "arrow.up.right").imageScale(.small).foregroundStyle(FonadoStyle.secondaryInk)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 

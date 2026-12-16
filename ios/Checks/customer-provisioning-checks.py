@@ -37,7 +37,7 @@ fixture=r'''
         reply["device"] = deviceResult
         return reply
     }
-''' + fragment('    private func perform(', '    func sendCode(') + fragment('    func signOut() async {', '\n    }') + r'''
+''' + fragment('    private func perform(', '    private func performEmailLogin(') + fragment('    func signOut() async {', '\n    }') + r'''
     }
     static func check() async {
         let c = LogoutFixture()
@@ -98,7 +98,7 @@ private enum LDAPAddressBookError: Error { case unavailable, rateLimited }
     final class Session {
         var status = 409, count = 0
         var data = Data(#"{"error":"limit","code":"device_limit_reached"}"#.utf8)
-        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        func data(for request: URLRequest, delegate: URLSessionTaskDelegate?) async throws -> (Data, URLResponse) {
             count += 1
             precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField:"Authorization") == "Bearer fixture")
             let url = request.url!
@@ -123,7 +123,7 @@ private enum LDAPAddressBookError: Error { case unavailable, rateLimited }
     func updateHistoryContext() {}
     func updateTeamContext() {}
     func updateAddressBookContext() {}
-''' + fragment('    private struct Failure: Decodable', '    private func perform(') + \
+''' + fragment('    private func expireLogin(', '    private func renewDevice(') + fragment('    private struct Failure: Decodable', '    private func perform(') + \
     fragment('    private func enrollDeviceIfReady()', '    private func removeCloudPush()').replace('#if os(macOS)', '#if false') + \
     fragment('    var activeCloudMembership:', '    func selectTeamTenant') + \
     fragment('    func isCloudConfigured(', '    private func synchronizeCloud()') + \
@@ -218,5 +218,5 @@ checks=checks.replace('precondition(try decode(base).mediaEncryption == .none)',
 checks=checks.replace('precondition(try decode(secure).mediaEncryption == .srtp)','let cloudAccount = try decode(secure); precondition(cloudAccount.mediaEncryption == .srtp)')
 build=Path(os.environ.get('FONADO_CHECK_BUILD_DIR',root/'build/checks'));build.mkdir(parents=True,exist_ok=True)
 file=build/'CustomerProvisioningChecks.swift';file.write_text('import Foundation\n'+configuration+memberships+fixture+checks)
-subprocess.run(['swiftc','-parse-as-library','-module-cache-path',str(build/'module-cache'),str(root/'FonadoAI/SIPAccount.swift'),str(file),'-o',str(build/'CustomerProvisioningChecks')],check=True)
+subprocess.run(['swiftc','-parse-as-library','-module-cache-path',str(build/'module-cache'),str(root/'FonadoAI/SIPAccount.swift'),str(root/'FonadoAI/MicrosoftSignIn.swift'),str(file),'-o',str(build/'CustomerProvisioningChecks')],check=True)
 subprocess.run([str(build/'CustomerProvisioningChecks')],check=True)

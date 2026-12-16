@@ -35,6 +35,7 @@ private struct TeamContent: View {
     @State private var query = ""
     @State private var selection: TeamRoute?
     @State private var visible = false
+    @State private var expiredDeviceStatus: Date?
     #if os(macOS)
     @State private var showAvailability = false
     #endif
@@ -192,8 +193,10 @@ private struct TeamContent: View {
             }
             Section("Endgeräte") {
                 if let availability = customer.availability, !availability.standaloneDevices.isEmpty {
+                    let expiry = availability.deviceStatusWindow.end
+                    let current = customer.availabilityMessage.isEmpty && expiredDeviceStatus != expiry && Date() < expiry
                     ForEach(availability.standaloneDevices) { device in
-                        Label(device.name, systemImage: "phone").padding(.vertical,4)
+                        TeamDeviceRow(device: device, status: device.reachability(current: current))
                     }
                 } else {
                     Text("Noch keine eigenständigen Geräte eingerichtet. Persönliche Geräte bleiben beim Benutzer.").foregroundStyle(.secondary)
@@ -202,6 +205,45 @@ private struct TeamContent: View {
         }
         .scrollContentBackground(.hidden)
         .refreshable { await customer.refreshTeam() }
+        .task(id: customer.availability?.deviceStatusWindow.end) {
+            guard let snapshot = customer.availability, !snapshot.standaloneDevices.isEmpty else { return }
+            // A new snapshot cancels this task. One deadline covers the entire list.
+            let expiry = snapshot.deviceStatusWindow.end
+            do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+            catch { return }
+            if !Task.isCancelled { expiredDeviceStatus = expiry }
+        }
+    }
+}
+
+private struct TeamDeviceRow: View {
+    let device: AvailabilitySnapshot.Device
+    let status: AvailabilitySnapshot.Device.Reachability
+
+    private var tint: Color {
+        switch status {
+        case .reachable: .green
+        case .unreachable: .red
+        case .disabled, .unknown: .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "phone").foregroundStyle(TeamStyle.accent)
+                .frame(width: 42, height: 42).background(TeamStyle.accent.opacity(0.10), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(device.name).font(FonadoStyle.font(.headline))
+                Text(device.extensionLabel).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(status.rawValue)
+                }
+            }.font(FonadoStyle.font(.caption))
+        }
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
     }
 }
 

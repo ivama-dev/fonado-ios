@@ -211,16 +211,26 @@ struct AvailabilitySnapshot: Decodable, Sendable {
     let callTeams: [CallTeam]
     let personalDevices: [Device]
     let standaloneDevices: [Device]
+    private let observedAt: Double?
+    private let receivedAt = Date()
     let schedules: [Schedule]
     let company: Company
     let profilesAvailable: Bool?
     let deviceProfilesVersion: Int?
     enum CodingKeys: String, CodingKey {
         case revision, settings, effective, schedules, company
+        case observedAt = "observed_at"
         case profilesAvailable = "profiles_available", deviceProfilesVersion = "device_profiles_version"
         case schemaVersion = "schema_version", tenantID = "tenant_id", userID = "user_id", selfUserID = "self_user_id"
         case callTeams = "call_teams", personalDevices = "personal_devices", standaloneDevices = "standalone_devices"
     }
+    // Older servers omit observed_at. Clock skew must not extend a registration
+    // beyond the server's 20-second validity period after receipt.
+    var deviceStatusWindow: DateInterval {
+        let observed = observedAt.map { Date(timeIntervalSince1970: $0) } ?? receivedAt
+        return DateInterval(start: min(observed, receivedAt), duration: 20)
+    }
+
     struct Company: Decodable, Sendable {
         let routingEnabled: Bool
         enum CodingKeys: String, CodingKey { case routingEnabled = "routing_enabled" }
@@ -284,10 +294,37 @@ struct AvailabilitySnapshot: Decodable, Sendable {
     }
     struct Device: Decodable, Identifiable, Sendable {
         let id, name: String
-        let userID: String?
-        let technicalStatus: String?
-        let enabled: Bool?
-        enum CodingKeys: String, CodingKey { case id, name, enabled; case userID = "user_id", technicalStatus = "technical_status" }
+        let userID, number, technicalStatus: String?
+        let enabled, registered, registrationCurrent: Bool?
+        enum CodingKeys: String, CodingKey {
+            case id, name, enabled, registered
+            case userID = "user_id", number = "extension", technicalStatus = "technical_status"
+            case registrationCurrent = "registration_current"
+        }
+
+        var extensionLabel: String {
+            guard let number, number.range(of: #"\A[1-9][0-9]{1,5}\z"#, options: .regularExpression) != nil else { return "Keine DW" }
+            return "DW \(number)"
+        }
+
+        enum Reachability: String {
+            case reachable = "Erreichbar"
+            case unreachable = "Nicht erreichbar"
+            case disabled = "Deaktiviert"
+            case unknown = "Status unbekannt"
+        }
+
+        func reachability(current: Bool) -> Reachability {
+            if enabled == false { return .disabled }
+            guard enabled == true, current, registrationCurrent != false else { return .unknown }
+            // Older servers can send "unknown" alongside an explicit registration flag.
+            if let registered { return registered ? .reachable : .unreachable }
+            switch technicalStatus {
+            case "registered": return .reachable
+            case "unregistered": return .unreachable
+            default: return .unknown
+            }
+        }
     }
     struct CallTeam: Decodable, Identifiable, Sendable {
         let id, name, `extension`: String

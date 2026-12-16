@@ -13,6 +13,7 @@ private struct CustomerSummary: Decodable {
     let revision: Int
     let password_configured: Bool?
     let password_managed: Bool?
+    let auth_method: String?
 }
 
 /// Stored only in the device's Keychain, never UserDefaults or an iCloud keychain.
@@ -213,7 +214,10 @@ final class CustomerAccount: ObservableObject {
     @Published private(set) var passwordManaged = false
     @Published private(set) var accountLoaded = false
     @Published private(set) var rememberedDevice = false
-    var needsPasswordSetup: Bool { signedIn && accountLoaded && !passwordConfigured && !passwordManaged }
+    private var signedInWithMicrosoft = false
+    var needsPasswordSetup: Bool {
+        signedIn && accountLoaded && !signedInWithMicrosoft && !passwordConfigured && !passwordManaged
+    }
     @Published private(set) var busy = false
     @Published private(set) var message = ""
     @Published private(set) var signedIn = false
@@ -418,6 +422,18 @@ final class CustomerAccount: ObservableObject {
         if newLogin { beginLogin(checked.token) } else { token = checked.token }
         email = checked.email
     }
+    /// A rejected credential ends this login locally. Never retire a device on behalf
+    /// of the user or interrupt a separately configured SIP account.
+    private func expireLogin(_ reason: MicrosoftAccess? = nil) throws -> Never {
+        let linkedPhone = cloudSelection.map { selection in
+            selection["endpoint_id"] == phone?.account.username &&
+                (accountID.isEmpty || selection["account_id"] == accountID)
+        } ?? false
+        clearSession()
+        if linkedPhone { try? phone?.unregister() }
+        message = reason?.errorDescription ?? "Deine Anmeldung ist nicht mehr gültig. Bitte melde dich erneut an."
+        throw PhoneError.message(message)
+    }
     private func renewDevice() async throws {
         if let renewalTask { try await renewalTask.value; return }
         guard var saved = rememberedSession else { throw PhoneError.message("Bitte erneut anmelden.") }
@@ -432,11 +448,14 @@ final class CustomerAccount: ObservableObject {
             request.httpBody = try JSONEncoder().encode([
                 "device_id": saved.device_id, "refresh_token": saved.refresh_token,
                 "request_id": saved.pending_request_id!])
-            let (data, response) = try await self.session.data(for: request)
+            let (data, response) = try await self.session.data(for: request, delegate: NoSignInRedirects())
             guard self.loginGeneration == generation else { throw CancellationError() }
             guard let http = response as? HTTPURLResponse else { throw PhoneError.message("Keine Antwort vom Kontodienst.") }
             guard (200..<300).contains(http.statusCode) else {
-                if http.statusCode == 401 { self.clearSession(); try? self.phone?.unregister() }
+                if let reason = MicrosoftAccess.rejection(status: http.statusCode, data: data) {
+                    try self.expireLogin(reason)
+                }
+                if http.statusCode == 401 { try self.expireLogin() }
                 throw PhoneError.message((try? JSONDecoder().decode(Failure.self, from: data).error) ?? "Kontodienst vorübergehend nicht erreichbar.")
             }
             let result = try JSONDecoder().decode(RememberedCustomerSession.self, from: data)
@@ -461,21 +480,36 @@ final class CustomerAccount: ObservableObject {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = bodyData
         }
-        let generation = loginGeneration
-        let (data, response) = try await session.data(for: request)
+        let generation = loginGeneration, sentToken = token
+        let (data, response) = try await session.data(for: request, delegate: NoSignInRedirects())
         // A delayed reply from an old login must neither overwrite nor sign out a new login.
         guard loginGeneration == generation else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw PhoneError.message("Keine Antwort vom Kontodienst.") }
         guard (200..<300).contains(http.statusCode) else {
             let authenticated = cloud || !["verify", "device/verify", "password", "code"].contains(path)
-            if http.statusCode == 401 && authenticated {
+            let reason = MicrosoftAccess.rejection(status: http.statusCode, data: data)
+            if authenticated, http.statusCode == 401 || reason != nil {
+                guard signedIn, !sentToken.isEmpty else { throw CancellationError() }
+                if sentToken != token {
+                    // A concurrent refresh already rotated this token. Never revoke the
+                    // fresh login or repeat a rotation on a delayed rejection.
+                    guard retry else { throw CancellationError() }
+                    return try await requestData(path, bodyData: bodyData, cloud: cloud, retry: false)
+                }
+                if let reason {
+                    if path == "me" { try expireLogin(reason) }
+                    // A policy for one company does not invalidate other memberships.
+                    message = reason.localizedDescription
+                    throw reason
+                }
                 if retry && rememberedSession != nil {
                     try await renewDevice()
                     guard loginGeneration == generation else { throw CancellationError() }
                     return try await requestData(path, bodyData: bodyData, cloud: cloud, retry: false)
                 }
-                clearSession(); try? phone?.unregister()
+                try expireLogin()
             }
+            if let reason { throw reason }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
             if cloud, path == "device-configuration", http.statusCode == 409, failure?.code == "device_limit_reached" {
                 throw ProvisioningError.deviceLimitReached
@@ -500,8 +534,22 @@ final class CustomerAccount: ObservableObject {
         catch is CancellationError { return }
         catch { message = error.localizedDescription }
     }
-    func sendCode() async {
+    private func performEmailLogin(_ work: () async throws -> Void) async {
         await perform {
+            let generation = loginGeneration
+            let explicitLogin = !signedIn && token.isEmpty && !accountDeletionPending && accountDeletionReceipt == nil
+            do {
+                try await work()
+            } catch MicrosoftAccess.required {
+                // In-session device confirmation and background refresh must never
+                // launch a browser. A second rejection propagates to the UI.
+                guard explicitLogin, generation == loginGeneration else { throw MicrosoftAccess.required }
+                try await completeMicrosoftLogin()
+            }
+        }
+    }
+    func sendCode() async {
+        await performEmailLogin {
             struct Result: Decodable { let challenge: String }
             let result: Result = try await request("code", body: ["email": email.trimmingCharacters(in: .whitespacesAndNewlines)])
             challenge = result.challenge; code = ""
@@ -509,7 +557,7 @@ final class CustomerAccount: ObservableObject {
         }
     }
     func verify() async {
-        await perform {
+        await performEmailLogin {
             #if os(macOS)
             let result: RememberedCustomerSession = try await request("device/verify", body: [
                 "challenge": challenge, "code": code, "device_id": deviceID,
@@ -533,8 +581,35 @@ final class CustomerAccount: ObservableObject {
             message = "Dein Kennwort ist hinterlegt. Dieser Rechner bleibt angemeldet."
         }
     }
+    func signInWithMicrosoft() async {
+        await perform { try await completeMicrosoftLogin() }
+    }
+    private func completeMicrosoftLogin() async throws {
+        guard !signedIn, token.isEmpty, !accountDeletionPending, accountDeletionReceipt == nil else { return }
+        let generation = loginGeneration
+        challenge = ""; code = ""; password = ""; passwordConfirmation = ""
+        do {
+            try Task.checkCancellation()
+            let attempt = MicrosoftSignIn(platform: .ios)
+            let callback = try await attempt.authorize()
+            guard loginGeneration == generation, !signedIn, !accountDeletionPending else { throw CancellationError() }
+            struct Result: Decodable { let token, user_id, email: String }
+            let result: Result = try await attempt.exchange(callback, using: session)
+            guard loginGeneration == generation, !signedIn, !accountDeletionPending else { throw CancellationError() }
+            guard (32...128).contains(result.token.count), !result.user_id.isEmpty, !result.email.isEmpty else {
+                throw PhoneError.message("Ungültige Anmeldung vom Kontodienst.")
+            }
+            try saveToken(result.token)
+            email = result.email
+        } catch is CancellationError {
+            guard generation == loginGeneration, !Task.isCancelled else { throw CancellationError() }
+            message = "Microsoft-Anmeldung abgebrochen. Du kannst dich erneut anmelden."
+            return
+        }
+        try await loadSummary()
+    }
     func signInWithPassword() async {
-        await perform {
+        await performEmailLogin {
             defer { password = "" }
             struct Result: Decodable { let token: String }
             let result: Result = try await request("password", body: [
@@ -550,6 +625,7 @@ final class CustomerAccount: ObservableObject {
         accountID = result.id; revision = result.revision
         passwordConfigured = result.password_configured == true
         passwordManaged = result.password_managed == true
+        signedInWithMicrosoft = result.auth_method == "entra"
         accountLoaded = true
         let legacyOwner = (UserDefaults.standard.dictionary(forKey: cloudSelectionKey) as? [String: String])?["account_id"]
         phone?.selectFavoriteOwner(accountID, importLegacy: legacyOwner == accountID)
@@ -1152,6 +1228,7 @@ final class CustomerAccount: ObservableObject {
         historyMemberships = nil
         loginGeneration = UUID(); renewalTask?.cancel(); renewalTask = nil
         rememberedSession = nil; rememberedDevice = false; accountLoaded = false
+        signedInWithMicrosoft = false
         passwordConfigured = false; passwordManaged = false; password = ""; passwordConfirmation = ""
         clearPresence()
         teamDirectory.setContext(nil)
@@ -1288,6 +1365,30 @@ struct CustomerEntryView: View {
     }
 }
 
+struct AccountIdentity<Content: View>: View {
+    @EnvironmentObject private var customer: CustomerAccount
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 14))
+        layout {
+            if customer.email.isEmpty {
+                Image(systemName: "person.crop.circle").font(.largeTitle).foregroundStyle(FonadoStyle.accent)
+                    .accessibilityHidden(true)
+            } else {
+                ProfilePortrait(thumbnail: customer.pictureThumbnail,
+                                initials: String(customer.email.prefix(1)).uppercased(), size: 52)
+            }
+            VStack(alignment: .leading, spacing: 4, content: content)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
 struct CustomerAccountView: View {
     @EnvironmentObject private var phone: PhoneStore
     @EnvironmentObject private var customer: CustomerAccount
@@ -1295,13 +1396,16 @@ struct CustomerAccountView: View {
     @State private var passwordSignIn = false
     var body: some View {
         Form {
-            Section {
-                FonadoWordmark()
-                Text(customer.accountDeletionPending || customer.accountDeletionReceipt != nil ? "Deine Kontolöschung" : customer.signedIn ? "Dein Konto" : "Willkommen bei Fonado").font(FonadoStyle.font(.title2, weight: .bold))
-                if customer.accountDeletionPending || customer.signedIn {
-                    Text(customer.email).foregroundStyle(.secondary)
-                } else if customer.accountDeletionReceipt == nil {
-                    Text("Erstelle dein Konto oder melde dich mit deiner E-Mail-Adresse an.").foregroundStyle(.secondary)
+            if !customer.signedIn || customer.accountDeletionPending || customer.accountDeletionReceipt != nil {
+                Section {
+                    FonadoWordmark()
+                    Text(customer.accountDeletionPending || customer.accountDeletionReceipt != nil ? "Deine Kontolöschung" : "Willkommen bei Fonado")
+                        .font(FonadoStyle.font(.title2, weight: .bold))
+                    if customer.accountDeletionPending || customer.signedIn {
+                        Text(customer.email).foregroundStyle(.secondary)
+                    } else if customer.accountDeletionReceipt == nil {
+                        Text("Melde dich mit deiner E-Mail-Adresse oder deinem verknüpften Microsoft-Firmenkonto an.").foregroundStyle(.secondary)
+                    }
                 }
             }
             if let receipt = customer.accountDeletionReceipt {
@@ -1318,6 +1422,9 @@ struct CustomerAccountView: View {
                     Button("Erneut versuchen") { Task { await customer.requestAccountDeletion(confirmation: "") } }
                 }
             } else if !customer.signedIn && customer.accountDeletionReceipt == nil {
+                Section {
+                    Button("Mit Microsoft anmelden") { Task { await customer.signInWithMicrosoft() } }
+                }
                 Section("E-Mail-Adresse") {
                     TextField("name@firma.at", text: $customer.email).keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button(customer.challenge.isEmpty ? "Bestätigungscode senden" : "Neuen Code senden") { Task { await customer.sendCode() } }.disabled(customer.email.isEmpty)
@@ -1337,93 +1444,149 @@ struct CustomerAccountView: View {
                     }
                 }
             } else if customer.signedIn {
-                Section("Dein Profilbild") {
-                    HStack(spacing: 16) {
-                        ProfilePortrait(thumbnail: customer.pictureThumbnail, initials: String(customer.email.prefix(1)).uppercased(), size: 64)
-                        Link("Profilbild auswählen oder ändern", destination: URL(string: "https://app.fonado.ai/kunden/?section=profile")!)
-                    }
-                    Text("Im Kundenbereich kannst du dein Foto hochladen, vergrößern und zuschneiden.").font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
-                }
-                Section("Cloud-Kundenbereich") {
-                    ForEach(customer.cloudMemberships) { membership in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(membership.name).font(FonadoStyle.font(.headline))
-                            Text(membership.number.map { "Deine Nebenstelle: \($0)" } ?? "Noch keine Nebenstelle zugewiesen")
-                            if customer.configuringTenantID == membership.id {
-                                ProgressView("Nebenstelle wird eingerichtet …")
-                            } else if customer.isCloudConfigured(membership, phone: phone) {
-                                Label(phone.registration == .registered ? "Verbunden" : phone.registration.label,
-                                      systemImage: phone.registration == .registered ? "checkmark.circle.fill" : "phone.connection")
-                                    .foregroundStyle(phone.registration == .registered ? .green : .secondary)
-                                if phone.registration.canReconnect {
-                                    Button("Verbindung erneut herstellen") { Task { await customer.applyCloud(membership, to: phone) } }
-                                        .disabled(phone.busy || phone.connectionRestarting)
-                                } else if !phone.cloudAutomaticRegistration {
-                                    Button("Telefonie verbinden") { Task { await customer.applyCloud(membership, to: phone) } }
-                                        .disabled(phone.busy)
-                                }
-                            } else if membership.trial.expired {
-                                Text("Deine Testzeit ist beendet.").foregroundStyle(.secondary)
-                            } else if membership.number == nil {
-                                Text("Dein Team-Admin muss dir noch eine Nebenstelle zuweisen.").foregroundStyle(.secondary)
-                            } else if membership.trial.telephony_status != "internal_ready" {
-                                Text("Telefonie wird vorbereitet. Die Einrichtung erfolgt automatisch, sobald alles bereit ist.")
-                                    .font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
-                            } else if customer.cloudMemberships.count > 1 {
-                                Button("Mit dieser Firma telefonieren") { Task { await customer.applyCloud(membership, to: phone) } }
-                                    .disabled(phone.busy)
-                            } else if !customer.cloudMessage.isEmpty || !customer.message.isEmpty {
-                                Button("Einrichtung erneut versuchen") { Task { await customer.applyCloud(membership, to: phone) } }
-                                    .disabled(phone.busy)
-                            } else {
-                                Text("Deine Nebenstelle wird automatisch eingerichtet.").font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
-                            }
-                        }.padding(.vertical, 4)
-                    }
-                    if customer.cloudMemberships.isEmpty {
-                        Text("Lege deine Firma im Kundenbereich an oder nimm dort eine Einladung an. Verwende dieselbe E-Mail-Adresse wie hier.")
-                    }
-                    if !customer.cloudMessage.isEmpty { Text(customer.cloudMessage).font(FonadoStyle.font(.footnote)) }
-                    Link("Firma und Benutzer verwalten", destination: URL(string: "https://app.fonado.ai/kunden/")!)
-                    Button("Status aktualisieren") { Task { await customer.refresh() } }
-                }
-                Section("Erreichbarkeit") {
-                    if let membership = customer.deviceLimitMembership {
-                        Label("Gerätelimit erreicht", systemImage: "exclamationmark.triangle")
-                        Text("Für dein Konto sind bereits fünf App-Geräte aktiv. Melde dich auf einem nicht mehr verwendeten Gerät ab oder entferne es im Kundenbereich. Versuche danach die Einrichtung für \(membership.name) erneut.")
-                            .font(FonadoStyle.font(.subheadline))
-                        Link("Kundenbereich öffnen", destination: URL(string: "https://app.fonado.ai/kunden/")!)
-                        Button("Einrichtung erneut versuchen") {
-                            Task { await customer.applyCloud(membership, to: phone) }
-                        }.disabled(phone.busy || phone.connectionRestarting)
-                    } else {
-                        Text(customer.pushStatus).font(FonadoStyle.font(.subheadline))
-                    }
-                }
-                Section("Verbindung") {
-                    NavigationLink("Diagnose und SIP-Protokolle") { DiagnosticsView(diagnostics: phone.diagnostics) }
-                }
-                Section {
-                    Button("Vom Fonado-Konto abmelden") { Task { await customer.signOut() } }.disabled(phone.busy)
-                } footer: { Text("Bei erfolgreicher Abmeldung wird dieses iPhone aus deinem Profil entfernt. Deine anderen Geräte bleiben angemeldet.") }
-                Section {
-                    NavigationLink { CustomerAccountDeletionView() } label: {
-                        Label("Konto löschen", systemImage: "person.crop.circle.badge.minus").foregroundStyle(.red)
-                    }
-                }
+                signedInSections
             }
-            Section("Datenschutz") {
-                Link("Datenschutzerklärung", destination: URL(string: "https://fonado.ai/datenschutz/")!)
+            if !customer.signedIn || customer.accountDeletionPending {
+                if customer.busy { ProgressView("Bitte warten …") }
+                if !customer.message.isEmpty { Section { Text(customer.message).font(FonadoStyle.font(.callout)) } }
+                Section { PrivacyPolicyLink() }
             }
-            if customer.busy { ProgressView("Bitte warten …") }
-            if !customer.message.isEmpty { Section { Text(customer.message).font(FonadoStyle.font(.callout)).accessibilityLabel(customer.message) } }
         }
         .disabled(customer.busy)
+        .listSectionSpacing(16)
+        .contentMargins(.top, 8, for: .scrollContent)
         .scrollContentBackground(.hidden).background(FonadoStyle.background)
         .navigationTitle("Fonado-Konto").navigationBarTitleDisplayMode(.inline)
         .task { await customer.refresh() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await customer.refresh() } } }
         .onDisappear { customer.password = "" }
+    }
+
+    private var displayedMemberships: [CloudMembership] {
+        let memberships = customer.cloudMemberships
+        guard memberships.count > 1, let active = customer.activeCloudMembership else { return memberships }
+        return [active] + memberships.filter { $0.id != active.id }
+    }
+
+    @ViewBuilder private var signedInSections: some View {
+        Section {
+            AccountIdentity {
+                Text(customer.email.isEmpty ? "Dein Konto" : customer.email).font(FonadoStyle.font(.headline))
+                Link(destination: URL(string: "https://app.fonado.ai/kunden/?section=profile")!) {
+                    HStack(spacing: 4) {
+                        Text("Profilbild ändern")
+                        Image(systemName: "arrow.up.right").imageScale(.small).accessibilityHidden(true)
+                    }
+                    .font(FonadoStyle.font(.subheadline)).foregroundStyle(FonadoStyle.accent)
+                }
+                .accessibilityHint("Öffnet den Fonado-Kundenbereich")
+            }
+        }
+
+        Section {
+            if customer.busy && customer.configuringTenantID == nil {
+                ProgressView("Bitte warten …")
+            }
+            if !customer.message.isEmpty {
+                Text(customer.message).font(FonadoStyle.font(.callout))
+            }
+            if !customer.cloudMessage.isEmpty && customer.cloudMessage != customer.message {
+                Text(customer.cloudMessage).font(FonadoStyle.font(.subheadline))
+            }
+            if customer.cloudMemberships.isEmpty && customer.accountLoaded && !customer.busy && customer.cloudMessage.isEmpty {
+                Text("Lege im Kundenbereich eine Firma an oder nimm dort eine Einladung an. Verwende dafür dieselbe E-Mail-Adresse wie hier.")
+                    .font(FonadoStyle.font(.subheadline))
+            }
+            ForEach(displayedMemberships) { membership in
+                membershipRow(membership)
+            }
+            Link(destination: URL(string: "https://app.fonado.ai/kunden/")!) {
+                Label("Firma und Benutzer verwalten", systemImage: "arrow.up.right.square")
+                    .foregroundStyle(FonadoStyle.accent)
+            }
+        } header: {
+            SettingsHeader(customer.cloudMemberships.count > 1 ? "Firmen & Nebenstellen" : "Firma & Nebenstelle")
+        }
+
+        Section {
+            if let membership = customer.deviceLimitMembership {
+                Label("Gerätelimit erreicht", systemImage: "exclamationmark.triangle")
+                Text("Für dein Konto sind bereits fünf App-Geräte aktiv. Melde dich auf einem anderen Gerät ab oder entferne es im Kundenbereich. Versuche danach die Einrichtung für \(membership.name) erneut.")
+                    .font(FonadoStyle.font(.subheadline))
+                Link("Kundenbereich öffnen", destination: URL(string: "https://app.fonado.ai/kunden/")!)
+                    .foregroundStyle(FonadoStyle.accent)
+                connectButton("Einrichtung erneut versuchen", membership)
+                    .disabled(phone.connectionRestarting)
+            } else if !customer.pushStatus.isEmpty && customer.pushStatus != customer.cloudMessage {
+                Label(customer.pushStatus, systemImage: "bell")
+                    .font(FonadoStyle.font(.subheadline))
+            }
+            Button { Task { await customer.refresh() } } label: {
+                Label("Status aktualisieren", systemImage: "arrow.clockwise").foregroundStyle(FonadoStyle.accent)
+            }
+            NavigationLink { DiagnosticsView(diagnostics: phone.diagnostics) } label: {
+                Label("Diagnose und SIP-Protokolle", systemImage: "waveform.path.ecg")
+            }
+        } header: { SettingsHeader("Erreichbarkeit") }
+
+        Section {
+            Button { Task { await customer.signOut() } } label: {
+                Label("Auf diesem iPhone abmelden", systemImage: "rectangle.portrait.and.arrow.right")
+            }.disabled(phone.busy)
+        } footer: {
+            Text("Bei erfolgreicher Abmeldung wird dieses iPhone aus deinem Profil entfernt. Deine anderen Geräte bleiben angemeldet.")
+                .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
+        }
+
+        Section {
+            PrivacyPolicyLink()
+            NavigationLink { CustomerAccountDeletionView() } label: {
+                Label("Konto löschen", systemImage: "person.crop.circle.badge.minus").foregroundStyle(.red)
+            }
+        } header: { SettingsHeader("Datenschutz") }
+    }
+
+    private func connectButton(_ title: String, _ membership: CloudMembership) -> some View {
+        Button(title) { Task { await customer.applyCloud(membership, to: phone) } }
+            .foregroundStyle(FonadoStyle.accent)
+            .disabled(phone.busy)
+    }
+
+    private func membershipRow(_ membership: CloudMembership) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(membership.name).font(FonadoStyle.font(.headline))
+            if let number = membership.number {
+                Text("Nebenstelle \(number)").font(FonadoStyle.font(.subheadline)).foregroundStyle(FonadoStyle.secondaryInk)
+            }
+            if customer.configuringTenantID == membership.id {
+                ProgressView("Nebenstelle wird eingerichtet …")
+            } else if customer.isCloudConfigured(membership, phone: phone) {
+                Label(phone.registration.displayLabel, systemImage: phone.registration.displaySymbol)
+                    .font(FonadoStyle.font(.subheadline, weight: .semibold))
+                    .foregroundStyle(phone.registration == .registered ? FonadoStyle.accent : FonadoStyle.secondaryInk)
+                if phone.registration.canReconnect {
+                    connectButton("Verbindung erneut herstellen", membership).disabled(phone.connectionRestarting)
+                } else if !phone.cloudAutomaticRegistration {
+                    connectButton("Telefonie verbinden", membership)
+                }
+            } else if membership.trial.expired {
+                Text("Deine Testzeit ist beendet.").foregroundStyle(FonadoStyle.secondaryInk)
+            } else if membership.number == nil {
+                Text("Dein Team-Admin muss dir noch eine Nebenstelle zuweisen.").foregroundStyle(FonadoStyle.secondaryInk)
+            } else if membership.trial.telephony_status != "internal_ready" {
+                Text("Die Einrichtung erfolgt automatisch, sobald die Telefonie bereit ist.")
+                    .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
+            } else if customer.deviceLimitTenantID != membership.id {
+                if customer.cloudMemberships.count > 1 {
+                    connectButton("Mit dieser Firma telefonieren", membership)
+                } else if !customer.cloudMessage.isEmpty || !customer.message.isEmpty {
+                    connectButton("Einrichtung erneut versuchen", membership)
+                } else {
+                    Text("Deine Nebenstelle wird automatisch eingerichtet.").font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

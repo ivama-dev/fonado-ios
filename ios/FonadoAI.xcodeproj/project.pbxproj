@@ -26,6 +26,7 @@
 		B2CA00000000000000000000 /* IncomingCallCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2CA00000000000000000000 /* IncomingCallCoordinator.swift */; };
 		B2CA00000000000000000001 /* SystemIncomingCalls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2CA00000000000000000001 /* SystemIncomingCalls.swift */; };
 		B3CA00000000000000000001 /* CustomerAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3CA00000000000000000001 /* CustomerAccount.swift */; };
+		B3CA00000000000000000002 /* MicrosoftSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3CA00000000000000000002 /* MicrosoftSignIn.swift */; };
 		B4A511A53A4A65F6E71BD64A /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667D03A3E96267D4E3F9A545 /* NetworkMonitor.swift */; };
 		C7220E20D79704910C05A9DD /* CallSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 833A5BDF4E76886D46FA78B8 /* CallSession.swift */; };
 		CC3D322D803D90F4DF196EE0 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3685E330EC5277A9DD5661C6 /* Assets.xcassets */; };
@@ -63,6 +64,7 @@
 		A2CA00000000000000000000 /* IncomingCallCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingCallCoordinator.swift; sourceTree = "<group>"; };
 		A2CA00000000000000000001 /* SystemIncomingCalls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemIncomingCalls.swift; sourceTree = "<group>"; };
 		A3CA00000000000000000001 /* CustomerAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomerAccount.swift; sourceTree = "<group>"; };
+		A3CA00000000000000000002 /* MicrosoftSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrosoftSignIn.swift; sourceTree = "<group>"; };
 		A9BCA438417D62B8BB39B2EE /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views.swift; sourceTree = "<group>"; };
 		BA13ABC6CE1811410C93370F /* ContactsDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsDirectory.swift; sourceTree = "<group>"; };
 		BF73D8BEA78B91713F77BB65 /* SIPSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SIPSettingsView.swift; sourceTree = "<group>"; };
@@ -103,6 +105,7 @@
                 C9CA00000000000000000001 /* AppIntentVocabulary.plist */,
 				A2CA00000000000000000000 /* IncomingCallCoordinator.swift */,
 				A3CA00000000000000000001 /* CustomerAccount.swift */,
+				A3CA00000000000000000002 /* MicrosoftSignIn.swift */,
 				88B56EF1AFA3739D21871198 /* TeamPreview.swift */,
 				A2442174F996F404AAEF6582 /* TeamView.swift */,
 				F97D4AD722475E841BFA9754 /* TeamDirectory.swift */,
@@ -250,6 +253,7 @@
 				FA0000000000000000000002 /* FavoriteGroups.swift in Sources */,
 				B2CA00000000000000000000 /* IncomingCallCoordinator.swift in Sources */,
 				B3CA00000000000000000001 /* CustomerAccount.swift in Sources */,
+				B3CA00000000000000000002 /* MicrosoftSignIn.swift in Sources */,
 				05B143109CF0EE94FF39FFF2 /* TeamPreview.swift in Sources */,
 				88D91B872E5C902D9112A8BD /* TeamView.swift in Sources */,
 				D1BCD4E29B21A18804D4F0EC /* TeamDirectory.swift in Sources */,
@@ -290,7 +294,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Configuration/CarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = T8KX8P7FUS;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configuration/CarPlay-Info.plist;
@@ -307,7 +311,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.2.4;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -325,7 +329,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Configuration/CarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = T8KX8P7FUS;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configuration/CarPlay-Info.plist;
@@ -342,7 +346,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.2.4;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

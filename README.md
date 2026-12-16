@@ -2,6 +2,20 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Version 0.2.4 (11)
+
+Unter **Team → Endgeräte** siehst du die interne Durchwahl und den Telefonstatus gemeinsamer Geräte. Die App aktualisiert die Anzeige automatisch. Bleiben aktuelle Daten länger als 20 Sekunden aus, zeigt sie **Status unbekannt**. Die Durchwahl bleibt sichtbar.
+
+## Version 0.2.3 (10)
+
+In der Kontoübersicht findest du die aktive Firma und deine Nebenstelle. Version und Buildnummer stammen direkt aus der installierten App.
+
+## Version 0.2.2 (9)
+
+Du kannst dich mit deinem Microsoft 365-Firmenkonto anmelden, wenn deine Firma diese Option freigeschaltet hat. Melde dich dafür zuerst im [Fonado-Kundenportal](https://konto.fonado.ai/kunden/) an. Öffne rechts oben das Kontomenü und wähle unter **Microsoft 365** den Eintrag **Mein Firmenkonto verknüpfen**. Bestätige die Verknüpfung und wähle anschließend in der App **Mit Microsoft anmelden**.
+
+Verlangt deine Firma die Microsoft-Anmeldung, öffnet die App nach einem Anmeldeversuch per E-Mail einmal das Microsoft-Fenster. Nach einem Abbruch kannst du den Vorgang selbst erneut starten. Eine unterbrochene Internetverbindung meldet dich nicht ab.
+
 ## Version 0.2.1 (8)
 
 Beim Vermitteln kannst du dein Team nach Namen oder Durchwahl durchsuchen und den Telefonstatus prüfen. Du wählst zuerst das Ziel und entscheidest dann zwischen Rückfrage und direktem Vermitteln. Die App übernimmt die Audioauswahl schon beim Klingeln und berücksichtigt beim Abmelden das Gerät dieser Installation.
