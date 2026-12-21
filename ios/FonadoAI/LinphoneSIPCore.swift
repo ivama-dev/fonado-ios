@@ -74,6 +74,30 @@ final class LinphoneSIPCore: SIPCore {
     }
 
     private var defaultAudioCodecs: [(payload: linphonesw.PayloadType, enabled: Bool)] = []
+    #if FONADO_WRIST
+    private var wristCall: UUID?
+    private var wristSystemMuted = false
+    private static func watchDevice(_ value: Core) -> AudioDevice? {
+        value.extendedAudioDevices.first { $0.driverName == "FonadoWatch"
+            && $0.hasCapability(capability: .CapabilityRecord) && $0.hasCapability(capability: .CapabilityPlay) }
+    }
+    private func enableWristCard() -> Bool {
+        guard let core, let raw = core.getCobject, calls.isEmpty else { return false }
+        if Self.watchDevice(core) != nil { return true }
+        let input = core.defaultInputAudioDevice?.id
+        let output = core.defaultOutputAudioDevice?.id
+        guard fonado_watch_register(UnsafeMutableRawPointer(raw)) else { return false }
+        core.reloadSoundDevices()
+        if let input, let device = core.extendedAudioDevices.first(where: { $0.id == input }) {
+            core.defaultInputAudioDevice = device
+        }
+        if let output, let device = core.extendedAudioDevices.first(where: { $0.id == output }) {
+            core.defaultOutputAudioDevice = device
+        }
+        return Self.watchDevice(core) != nil && core.defaultInputAudioDevice?.driverName != "FonadoWatch"
+            && core.defaultOutputAudioDevice?.driverName != "FonadoWatch"
+    }
+    #endif
     private var core: Core?
     private var delegate: CoreDelegateStub?
     private var iterateTimer: Timer?
@@ -250,6 +274,9 @@ final class LinphoneSIPCore: SIPCore {
         trace("Sprachprofil: adaptiver Audiopuffer \(value.audioAdaptiveJittcompEnabled), Startpuffer \(value.audioJittcomp) ms; adaptive Datenrate \(value.adaptiveRateControlEnabled); zusätzliche Software-AGC \(value.agcEnabled), Echo-Limiter \(value.echoLimiterEnabled), Rauschfilter \(value.noiseSuppressionEnabled). Opus: Mono, kontinuierliche Sprache, FEC-Empfang angeboten, maximal 40 kbit/s angefordert.")
         defaultAudioCodecs = value.audioPayloadTypes.map { ($0, $0.enabled()) }
         core = value
+        #if FONADO_WRIST
+        WristPhone.shared.prepareCard = { [weak self] in self?.enableWristCard() ?? false }
+        #endif
         delegate = callbacks
         let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.core?.iterate() }
@@ -408,6 +435,36 @@ final class LinphoneSIPCore: SIPCore {
         let params = try core.createCallParams(call: call)
         params.audioEnabled = true
         params.videoEnabled = false
+        #if FONADO_WRIST
+        if WristPhone.shared.targets(id) {
+            guard let device = Self.watchDevice(core), calls.count == 1 else {
+                throw PhoneError.message("Die Apple Watch ist nicht bereit.")
+            }
+            try WristPhone.shared.startCard(for: id)
+            wristCall = id
+            params.inputAudioDevice = device
+            params.outputAudioDevice = device
+            // Guard against a device change between preparation and media activation.
+            core.micEnabled = false
+            wristSystemMuted = false
+            do {
+                // In 5.5.23 an incoming call already has devices. Setting only the
+                // params leaves it on the default route, even with SRTP active.
+                call.inputAudioDevice = device
+                call.outputAudioDevice = device
+                guard call.inputAudioDevice?.driverName == "FonadoWatch",
+                      call.outputAudioDevice?.driverName == "FonadoWatch" else {
+                    throw PhoneError.message("Verbindung zum Watch-Mikrofon nicht möglich.")
+                }
+                try call.acceptWithParams(params: params)
+            } catch {
+                wristCall = nil
+                WristPhone.shared.stopCard()
+                throw error
+            }
+            return
+        }
+        #endif
         core.micEnabled = true
         try call.acceptWithParams(params: params)
         onEvent?(.callTrace("Annahme an die Engine übergeben; aktueller SDK-Zustand: \(call.state). Eine ICE-Ermittlung kann die SIP-Antwort verzögern."))
@@ -418,10 +475,23 @@ final class LinphoneSIPCore: SIPCore {
         else { try call.terminate() }
     }
     func setMuted(_ muted: Bool, id: UUID) throws {
-        _ = try find(id)
+        let current = try find(id)
+        #if FONADO_WRIST
+        if id == wristCall {
+            wristSystemMuted = muted
+            guard current.inputAudioDevice?.driverName == "FonadoWatch",
+                  current.outputAudioDevice?.driverName == "FonadoWatch" else {
+                core?.micEnabled = false
+                throw PhoneError.message("Die Watch-Audioverbindung fehlt.")
+            }
+        }
+        #endif
         core?.micEnabled = !muted
     }
     func setHeld(_ held: Bool, id: UUID) throws {
+        #if FONADO_WRIST
+        if wristCall == id { throw PhoneError.message("Halten ist auf der Watch noch nicht verfügbar.") }
+        #endif
         let call = try find(id)
         if held { try call.pause() } else { try call.resume() }
     }
@@ -430,6 +500,9 @@ final class LinphoneSIPCore: SIPCore {
         try find(id).sendDtmf(dtmf: CChar(byte))
     }
     func selectAudioDevice(id: String) throws {
+        #if FONADO_WRIST
+        if wristCall != nil { throw PhoneError.message("Dieses Gespräch läuft über die Apple Watch.") }
+        #endif
         guard let core else { throw PhoneError.message("Telefonie ist nicht bereit.") }
         #if os(macOS)
         let isInput = id.hasPrefix("input:")
@@ -499,6 +572,20 @@ final class LinphoneSIPCore: SIPCore {
         refreshAudioDevices()
     }
     func refreshAudioDevices() {
+        #if FONADO_WRIST
+        if let id = wristCall {
+            if let call = calls[id], call.state == .StreamsRunning,
+               call.inputAudioDevice?.driverName != "FonadoWatch" || call.outputAudioDevice?.driverName != "FonadoWatch" {
+                core?.micEnabled = false
+                Task { @MainActor in
+                    if self.wristCall == id { WristPhone.shared.disabled() }
+                }
+            }
+            onEvent?(.audioDevices([AudioDeviceOption(id: "wrist", name: "Apple Watch", symbol: "applewatch",
+                                                      isSelected: true, isSelectable: false)], selectedID: "wrist"))
+            return
+        }
+        #endif
         guard core != nil else { return }
         #if os(macOS)
         guard let core else { return }
@@ -706,6 +793,26 @@ final class LinphoneSIPCore: SIPCore {
         }
         let event = SIPCallEvent(id: id, number: number, displayName: name, state: mapped, signalingID: fonadoCallID(call))
         // Remove before notifying: the manager may start another call from an end event.
+        #if FONADO_WRIST
+        if wristCall == id {
+            if state == .StreamsRunning {
+                guard call.inputAudioDevice?.driverName == "FonadoWatch",
+                      call.outputAudioDevice?.driverName == "FonadoWatch" else {
+                    core?.micEnabled = false
+                    Task { @MainActor in
+                        if self.wristCall == id { WristPhone.shared.disabled() }
+                    }
+                    return
+                }
+                core?.micEnabled = !wristSystemMuted
+            }
+            if state == .End || state == .Error {
+                wristCall = nil
+                WristPhone.shared.stopCard()
+                refreshAudioDevices()
+            }
+        }
+        #endif
         if state == .End || state == .Error {
             finishAudioTrace(id: id)
             calls.removeValue(forKey: id)

@@ -6,6 +6,8 @@ final class FakeIncomingReporter: IncomingCallReporting {
     var ends: [UUID] = []
     var updated: [UUID] = []
     var connections: [UUID] = []
+    var answerRequests: [UUID] = []
+    var endRequests: [UUID] = []
     var reportedContacts: [Contact?] = []
     var updatedContacts: [Contact] = []
     var automatic = true
@@ -18,8 +20,8 @@ final class FakeIncomingReporter: IncomingCallReporting {
     func update(id: UUID, contact: Contact) { updated.append(id); updatedContacts.append(contact) }
     func connected(id: UUID) { connections.append(id) }
     func end(id: UUID, reason: SystemCallEnd) { ends.append(id) }
-    func requestAnswer(id: UUID) {}
-    func requestEnd(id: UUID) {}
+    func requestAnswer(id: UUID) { answerRequests.append(id) }
+    func requestEnd(id: UUID) { endRequests.append(id) }
     func requestMute(id: UUID, muted: Bool) {}
 }
 
@@ -32,10 +34,12 @@ final class IncomingFixture {
     var forwarded: [SIPCallEvent] = []
     var accepted: [UUID] = []
     var terminated: [UUID] = []
+    var rings: [UUID?] = []
     var restored = 0
     var completedPush = 0
     init() {
         coordinator.canReceive = { true }
+        coordinator.onRingingChange = { [unowned self] in self.rings.append($0) }
         coordinator.restoreConnection = { [unowned self] in self.restored += 1 }
         coordinator.forwardSIP = { [unowned self] in self.forwarded.append($0) }
         coordinator.acceptSIP = { [unowned self] id, done in self.accepted.append(id); done(true) }
@@ -64,7 +68,76 @@ final class IncomingFixture {
 @main
 struct IncomingCallChecks {
     @MainActor
+    private static func checkRingingActions() {
+        do {
+            let f = IncomingFixture()
+            f.reporter.automatic = false
+            f.push()
+            precondition(f.rings.isEmpty && f.coordinator.ringingCall == nil)
+            precondition(!f.coordinator.respondToRing(.answer, id: f.uuid))
+            f.reporter.completions.removeFirst()(true)
+            f.reporter.automatic = true
+            f.push()
+            precondition(f.rings == [f.uuid], "A duplicate push cannot trigger a second alert")
+            precondition(f.coordinator.respondToRing(.answer, id: f.uuid))
+            precondition(f.rings == [f.uuid, nil] && f.coordinator.ringingCall == nil)
+            precondition(!f.coordinator.respondToRing(.decline, id: f.uuid))
+            precondition(!f.coordinator.respondToRing(.answer, id: f.uuid))
+            precondition(f.reporter.answerRequests == [f.uuid] && f.reporter.endRequests.isEmpty)
+            f.sip(.incoming)
+            precondition(f.accepted.isEmpty, "A watch action must wait for the native answer callback")
+            f.coordinator.answer(id: f.uuid) { precondition($0) }
+            f.sip(.active)
+            precondition(!f.coordinator.respondToRing(.decline, id: f.uuid))
+            precondition(f.accepted == [f.sipID] && f.reporter.endRequests.isEmpty)
+            f.sip(.ended)
+            precondition(f.rings == [f.uuid, nil])
+        }
+        do {
+            let f = IncomingFixture()
+            f.push()
+            f.coordinator.remoteEnded(callID: "call-1")
+            f.sip(.incoming, callID: "call-2")
+            precondition(f.rings == [f.uuid, nil, f.sipID])
+            precondition(!f.coordinator.respondToRing(.answer, id: f.uuid))
+            precondition(!f.coordinator.respondToRing(.decline, id: f.uuid))
+            precondition(f.coordinator.ringingCall?.id == f.sipID, "Stale actions must leave the new call intact")
+            precondition(f.coordinator.respondToRing(.decline, id: f.sipID))
+            precondition(f.rings == [f.uuid, nil, f.sipID, nil])
+            precondition(!f.coordinator.respondToRing(.answer, id: f.sipID))
+            precondition(f.reporter.endRequests == [f.sipID] && f.reporter.answerRequests.isEmpty)
+            precondition(f.terminated.isEmpty)
+            precondition(f.coordinator.end(id: f.sipID))
+            precondition(f.terminated == [f.sipID])
+        }
+        do {
+            let f = IncomingFixture()
+            f.push()
+            f.clock += 60
+            precondition(!f.coordinator.respondToRing(.answer, id: f.uuid), "Check expiry even before the next timer tick")
+            f.coordinator.expire()
+            precondition(f.rings == [f.uuid, nil] && f.reporter.answerRequests.isEmpty)
+        }
+        let interruptions: [(String, (IncomingFixture) -> Void)] = [
+            ("DND or sign-out", { $0.coordinator.suppressWaitingCall() }),
+            ("Reset", { $0.coordinator.reset() }),
+            ("Connected", { $0.sip(.incoming); $0.sip(.active) }),
+            ("iPhone answer", { $0.coordinator.requestAnswer() }),
+            ("iPhone decline", { $0.coordinator.requestEnd() })
+        ]
+        for (scenario, interrupt) in interruptions {
+            let f = IncomingFixture()
+            f.push()
+            interrupt(f)
+            precondition(f.rings == [f.uuid, nil] && f.coordinator.ringingCall == nil, scenario)
+            precondition(!f.coordinator.respondToRing(.decline, id: f.uuid), scenario)
+        }
+        print("PASS: Apple Watch ringing lifecycle, one-shot native answer and decline, stale actions and expiry")
+    }
+
+    @MainActor
     static func main() {
+        checkRingingActions()
         do {
             let f = IncomingFixture()
             let payload = f.cloudPayload(number: "+12025550132")
@@ -81,6 +154,7 @@ struct IncomingCallChecks {
                 f.coordinator.canReceive = { false }
                 let payload = f.cloudPayload(number:"505", expires:expired ? 990 : 1060)
                 f.coordinator.receivePush(payload) { f.completedPush += 1 }
+                precondition(f.rings.isEmpty)
                 precondition(f.reporter.reportedContacts.first??.number == "505")
                 precondition(f.reporter.ends == [f.uuid] && f.restored == 0 && f.completedPush == 1,
                              "Late or unavailable call is reported with identity without reviving it")
@@ -88,14 +162,17 @@ struct IncomingCallChecks {
             let f = IncomingFixture()
             f.coordinator.authorizePush = { _ in false }
             f.coordinator.receivePush(f.cloudPayload(number:"505")) {}
+            precondition(f.rings.isEmpty && f.coordinator.ringingCall == nil)
             precondition(f.reporter.reportedContacts[0] == nil, "Foreign account cannot display caller hint")
         }
         do {
             let f = IncomingFixture()
             let payload = f.cloudPayload(number:"100")
             f.coordinator.receivePush(payload) {}
+            precondition(f.coordinator.ringingCall?.contact?.number == "100")
             f.sip(.incoming, callID:String(repeating:"c",count:32))
             f.coordinator.receivePush(payload) {}
+            precondition(f.rings == [f.uuid] && f.coordinator.ringingCall?.contact?.number == "500")
             precondition(f.reporter.reportedContacts.last??.number == "500",
                          "Duplicate push must retain the later authoritative SIP identity")
         }
@@ -146,6 +223,8 @@ struct IncomingCallChecks {
             precondition(f.completedPush == 1 && f.restored == 1 && f.coordinator.busy)
             var answers: [Bool] = []
             f.coordinator.answer(id: f.uuid) { answers.append($0) }
+            precondition(f.rings == [f.uuid, nil] && !f.coordinator.respondToRing(.decline, id: f.uuid),
+                         "Answering on iPhone withdraws the alert before INVITE")
             precondition(f.accepted.isEmpty && answers.isEmpty, "Answer waits for matching INVITE")
             f.sip(.incoming)
             precondition(f.accepted == [f.sipID] && answers == [true])
@@ -202,6 +281,7 @@ struct IncomingCallChecks {
             precondition(f.completedPush == 0 && f.reporter.reports.count == 1)
             precondition(f.coordinator.end(id: f.uuid))
             f.reporter.completions.removeFirst()(true)
+            precondition(f.rings.isEmpty, "Delayed report success cannot resurrect a cancelled alert")
             precondition(f.reporter.ends == [f.uuid] && f.completedPush == 1,
                          "Hangup while report is pending must end after report completion")
         }
@@ -213,6 +293,7 @@ struct IncomingCallChecks {
             f.coordinator.answer(id: f.uuid) { results.append($0) }
             precondition(f.accepted.isEmpty, "No answer until CallKit accepts the call")
             f.reporter.completions.removeFirst()(false)
+            precondition(f.rings.isEmpty, "A rejected report cannot trigger an alert")
             precondition(results == [false] && f.terminated == [f.sipID] && f.completedPush == 1)
         }
         do {
@@ -225,6 +306,7 @@ struct IncomingCallChecks {
             precondition(f.reporter.reportedContacts[0] == nil && f.reporter.updatedContacts.map(\.name) == ["Test"],
                          "Caller resolution cannot delay the initial report or update an unreported call")
             f.reporter.completions.removeFirst()(true)
+            precondition(f.rings == [f.uuid] && f.coordinator.ringingCall?.contact == resolved)
             precondition(f.reporter.reports == [f.uuid] && f.reporter.updated.last == f.uuid &&
                          f.reporter.updatedContacts.last == resolved, "Use the existing system UUID for the resolved caller")
             let count = f.reporter.updated.count
@@ -250,6 +332,7 @@ struct IncomingCallChecks {
                 f.coordinator.receivePush(payload) { completions += 1 }
             }
             precondition(completions == 3 && f.reporter.reports.count == 4 && !f.coordinator.busy)
+            precondition(f.rings.isEmpty, "Expired or malformed pushes never generate secondary alerts")
         }
         do {
             let f = IncomingFixture()

@@ -2,6 +2,36 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Version 0.2.9 (17)
+
+[Buildanleitung und Quellverweise für 0.2.9 (17)](Quellcode-0.2.9-17.md)
+
+Unter **Kontakte** findest du deine freigegebenen iPhone-Kontakte. Sobald du suchst, erscheinen auch Treffer aus dem Team. Ab zwei Zeichen geht der Suchtext nach einer kurzen Pause zusätzlich an das eingerichtete Firmenadressbuch. Die App zeigt diese Quelle als Odoo an. Eindeutige Übereinstimmungen von vollständigem Namen und externer Rufnummer erscheinen in einer gemeinsamen Zeile.
+
+Ein Tipp auf den Namen öffnet die Kontaktkarte. Dort siehst du die verfügbaren Rufnummern, E-Mail-Adressen, Anschriften und Links. Bei Teammitgliedern siehst du auch die Durchwahl und den Telefonstatus. Der Hörer startet einen Anruf oder öffnet die Nummernauswahl. Der Stern verwaltet Favoriten je Rufnummer.
+
+Das Wählfeld ist zentriert und passt sich der verfügbaren Höhe an. Die Anrufliste hat mehr Abstand zur Statuszeile, auch beim Scrollen.
+
+## Version 0.2.8 (15)
+
+In allen fünf Tabs steht der Titel oben links. Das Fonado-Logo siehst du bei der Anmeldung und im Konto. Durch den kompakteren Kopfbereich bleibt mehr Platz für die Listen.
+
+In der Anrufliste hat der Synchronisierungshinweis einen eigenen Platz über der Tab-Leiste. Auch längere Meldungen verdecken keine Einträge. Am Ende der Liste findest du **Anrufliste löschen** mit der bisherigen Bestätigung.
+
+## Version 0.2.7 (14)
+
+In der **Anrufliste** erscheint bei einer eindeutig zugeordneten internen Durchwahl der aktuelle Name aus dem Team der aktiven Firma. Das gilt auch für ältere Anrufe, für Gruppen verpasster Anrufe und für die Anrufdetails. In den Details steht die Durchwahl unter dem Namen. Ein Rückruf wählt weiterhin genau diese Nummer.
+
+Die Liste aktualisiert sich, sobald das Team geladen ist. Zum erneuten Laden die Anrufliste nach unten ziehen. Bei fehlender oder mehrdeutiger Zuordnung bleibt die Nummer sichtbar. Die Teamnamen werden nur zur Anzeige verwendet. Das optionale Firmenadressbuch und ein Zugriff auf iPhone-Kontakte sind dafür nicht erforderlich.
+
+## Version 0.2.6 (13)
+
+Die neue Watch-App unterstützt eingehende Gespräche über Mikrofon und Lautsprecher der Uhr. Die Anruferkennung nutzt das Firmenadressbuch der aktiven Firma, einschließlich Odoo. [Einrichtung und Testanruf](#eingehende-anrufe-auf-der-apple-watch)
+
+## Version 0.2.5 (12)
+
+Unter **Einstellungen → Telefonie → Apple Watch** kannst du Mitteilungen für eingehende Anrufe einschalten. Auf der gekoppelten Apple Watch kannst du Anrufe ablehnen oder am iPhone annehmen. Die Einrichtung und den Gerätetest beschreibt der Abschnitt [Eingehende Anrufe auf der Apple Watch](#eingehende-anrufe-auf-der-apple-watch).
+
 ## Version 0.2.4 (11)
 
 Unter **Team → Endgeräte** siehst du die interne Durchwahl und den Telefonstatus gemeinsamer Geräte. Die App aktualisiert die Anzeige automatisch. Bleiben aktuelle Daten länger als 20 Sekunden aus, zeigt sie **Status unbekannt**. Die Durchwahl bleibt sichtbar.
@@ -36,6 +66,31 @@ xcodebuild -project ios/FonadoAI.xcodeproj -scheme FonadoAI \
 ```
 
 Simulator-Builds regulär signieren: Ohne App-Identität kann der Schlüsselbund die Anmeldung verweigern. Der Simulator verwendet die eigene Anrufoberfläche; Push, native Anrufsteuerung, CarPlay und WLAN/LTE-Übergänge müssen auf einem echten iPhone geprüft werden.
+
+## Eingehende Anrufe auf der Apple Watch
+
+Die Watch-App benötigt watchOS 10 oder neuer und ein erreichbares, bei Fonado angemeldetes iPhone mit iOS 17 oder neuer. Das iPhone hält die Telefonverbindung. Die Uhr übernimmt auf Wunsch Mikrofon und Lautsprecher für einen eingehenden Anruf. In dieser Beta kannst du auf der Uhr keine Nummer wählen.
+
+### Einrichtung
+
+1. Aktualisiere Fonado in [TestFlight](https://testflight.apple.com/) auf dem iPhone. Falls die Watch-App fehlt, öffne in TestFlight die Details zu Fonado und installiere dort die Watch-App.
+2. Öffne am iPhone in Fonado **Einstellungen → Telefonie → Apple Watch**. Aktiviere **Eingehende Anrufe** und anschließend **Auf der Watch sprechen**. Erlaube Mitteilungen und Mikrofonzugriff.
+3. Schalte in der Watch-App am iPhone unter **Mitteilungen** die Spiegelung für Fonado ein. Öffne Fonado auf der Uhr und tippe auf **Mikrofon erlauben**.
+4. Trage die entsperrte Uhr und sperre das iPhone. **Testmitteilung senden** prüft nach zehn Sekunden nur den Hinweis. Für Kundennamen und Ton ist ein eingehender Anruf nötig.
+
+### Testanruf mit Odoo
+
+Lass dich von einer externen Nummer anrufen, die in Odoo eindeutig einem Kontakt zugeordnet ist. Die aktive Firma muss die Odoo-Anbindung und die Anruferkennung für dein Konto freigeschaltet haben. Das iPhone fragt über das Fonado-Firmenadressbuch nach. Die Uhr erhält für den Anruf Name, Firma und Nummer, soweit verfügbar. Zugangsdaten und das gesamte Verzeichnis bleiben von der Uhr fern.
+
+Die iPhone-Telefonie wartet nicht auf den Namen. Der zusätzliche Hinweis wartet höchstens rund 1,3 Sekunden. Kommt die Antwort später, kann die Watch-App die laufende Anzeige aktualisieren. Fehlt ein eindeutiger Treffer, bleibt der vorhandene Anrufname oder die Nummer sichtbar. Bei unterdrückten Rufnummern erscheint **Unbekannter Anrufer**. Für unterdrückte Nummern und kurze Durchwahlen unter sieben Ziffern startet die Watch-Funktion keine Firmenabfrage.
+
+Öffne die Fonado-Mitteilung auf der Uhr und tippe auf **Auf Watch annehmen**. Falls der Hinweis fehlt, öffne während des Klingelns Fonado auf der Uhr. Tippe bei Bedarf auf **Anruf prüfen** und anschließend auf **Annehmen**. Prüfe, ob beide Seiten einander verstehen, auch mit gesenktem Arm. Beende das Gespräch über **Auflegen**. Bei Verlust der Verbindung zum iPhone endet das Watch-Gespräch.
+
+Teste auch **Am iPhone annehmen**, **Ablehnen**, frühes Auflegen und einen zweiten Anruf. Ein alter Hinweis darf keinen späteren Anruf steuern. Die [Mitteilungsspiegelung](https://support.apple.com/de-at/108274) hängt von Sperrstatus, Fokus und Vorschau ab. CallKit und VoIP-Push laufen unabhängig vom zusätzlichen Hinweis.
+
+### Technische Prüfung
+
+Das Xcode-Scheme FonadoAI bettet FonadoWatch ein. Die App verwendet [WatchConnectivity](https://developer.apple.com/documentation/watchconnectivity/wcsession) für den Austausch mit dem gekoppelten iPhone. Liblinphone erhält für das einzelne Gespräch ein eigenes Audiogerät. Die [lokale Telefoniesimulation](ios/Checks/WatchCardSimulation.txt) prüft beide Tonrichtungen mit Testsignalen. Sprachqualität, Hintergrundbetrieb und der Abgleich mit echten Odoo-Daten sind am Gerät zu prüfen.
 
 ## Funktionen und Struktur
 

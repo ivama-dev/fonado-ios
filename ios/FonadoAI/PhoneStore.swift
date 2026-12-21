@@ -62,6 +62,7 @@ final class PhoneStore: ObservableObject {
     }
     #if os(iOS)
     private var systemCalls: SystemIncomingCalls?
+    let watchCallNotifications = WatchCallNotifications()
     #endif
     var onPushPreferenceChanged: () -> Void = {}
     var resolveTeamContact: (String) -> Contact? = { _ in nil }
@@ -146,7 +147,11 @@ final class PhoneStore: ObservableObject {
             await directory.refresh() // Uses existing permission only; never prompts during a call.
             guard !Task.isCancelled else { return nil }
             if let match = DeviceContact.resolvedContact(in: directory.contacts, number: number) { return match }
+            #if FONADO_WRIST
+            return await self.watchCallNotifications.match(number, fallback: self.resolveAddressBookContact)
+            #else
             return await self.resolveAddressBookContact(number)
+            #endif
         }
         do { try connection.start(); diagnostics.record("Liblinphone · \(sdkVersion)") }
         catch { manager.show(error.localizedDescription) }
@@ -159,6 +164,12 @@ final class PhoneStore: ObservableObject {
         diagnostics.record("Simulator: Fonado-Anrufansicht aktiv; native Anrufe und VoIP-Push nur auf echten Geräten.")
         #else
         prepareSystemCalls()
+        #endif
+        #if os(iOS)
+        watchCallNotifications.directory.resolve = { [weak self] number in
+            await self?.resolveAddressBookContact(number)
+        }
+        watchCallNotifications.start(coordinator: systemCalls?.coordinator)
         #endif
     }
 
@@ -190,7 +201,13 @@ final class PhoneStore: ObservableObject {
                 && binding["endpoint_id"] == cloud.endpointID && self.account.username == cloud.endpointID
         }
         coordinator.pushStarted = { [weak self] push in self?.startCloudWake(push) }
-        coordinator.callFinished = { [weak self] callID in self?.finishCloudWake(callID) }
+        coordinator.callFinished = { [weak self] callID in
+            #if FONADO_WRIST
+            self?.watchCallNotifications.directory.clear()
+            WristPhone.shared.finished()
+            #endif
+            self?.finishCloudWake(callID)
+        }
         coordinator.canReceive = { [weak self] in
             guard let self else { return false }
             return self.cloudPushActive && !self.connectionRestarting && self.manager.canReceiveSystemCall

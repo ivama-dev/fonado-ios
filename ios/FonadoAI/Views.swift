@@ -60,16 +60,137 @@ struct FonadoWordmark: View {
     }
 }
 
-/// The wordmark is decoration, so it does not share the controls' glass capsule.
-struct FonadoBrandToolbar: ToolbarContent {
-    @ToolbarContentBuilder
+/// The leading title shares the navigation bar with the profile and settings controls.
+private struct HomeTitle: ToolbarContent {
+    let tab: HomeTab
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var title: some View {
+        // A non-joiner suppresses Manrope's fl ligature only in the displayed title.
+        let text = tab.rawValue.replacingOccurrences(of: "fl", with: "f\u{200C}l")
+        return Text(verbatim: text)
+            .accessibilityLabel(tab.rawValue)
+            .font(FonadoStyle.font(verticalSizeClass == .compact ? .title2 : .largeTitle, weight: .bold))
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .foregroundStyle(FonadoStyle.ink)
+            .fixedSize()
+            .accessibilityAddTraits(.isHeader)
+    }
+
     var body: some ToolbarContent {
         if #available(iOS 26.0, *) {
-            ToolbarItem(placement: .topBarLeading) { FonadoWordmark() }
+            ToolbarItem(placement: .topBarLeading) { title.padding(.leading, 2) }
                 .sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .topBarLeading) { FonadoWordmark() }
+            ToolbarItem(placement: .topBarLeading) { title }
         }
+    }
+}
+
+private struct ConnectionCaption: View {
+    @EnvironmentObject private var phone: PhoneStore
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    let tab: HomeTab
+
+    var body: some View {
+        Text(phone.registration.label + " · " + phone.networkLabel)
+            .font(FonadoStyle.font(.caption, weight: .medium))
+            .foregroundStyle(FonadoStyle.ink.opacity(0.70))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.top, topSpacing)
+            .padding(.bottom, bottomSpacing)
+            .background(FonadoStyle.background)
+    }
+
+    private var bottomSpacing: CGFloat {
+        if tab == .keypad && verticalSizeClass == .compact { return 4 }
+        return tab == .recents ? 6 : 10
+    }
+
+    // The glass navigation bar includes extra space below its controls.
+    private var topSpacing: CGFloat {
+        if #available(iOS 26.0, *), verticalSizeClass != .compact { return -9 }
+        return 2
+    }
+}
+
+extension View {
+    func headerSearch(text: Binding<String>, focus: FocusState<Bool>.Binding? = nil,
+                      prompt: String) -> some View {
+        scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HeaderSearchField(text: text, externalFocus: focus, prompt: prompt)
+            }
+    }
+}
+
+private struct HeaderSearchField: View {
+    @Binding var text: String
+    let externalFocus: FocusState<Bool>.Binding?
+    let prompt: String
+    @FocusState private var localFocus: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var focus: FocusState<Bool>.Binding { externalFocus ?? $localFocus }
+
+    private func cancel() {
+        text = ""
+        focus.wrappedValue = false
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.body.weight(.medium))
+                    .accessibilityHidden(true)
+                TextField(prompt, text: $text)
+                    .font(.body)
+                    .focused(focus)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { focus.wrappedValue = false }
+                    .accessibilityLabel(prompt)
+                    .accessibilityAddTraits(.isSearchField)
+                    .accessibilityAction(.escape, cancel)
+                    .padding(.vertical, 6)
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                        focus.wrappedValue = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Suchtext löschen")
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, text.isEmpty ? 14 : 4)
+            .frame(minHeight: 44)
+            .background(FonadoStyle.surface, in: Capsule())
+            .shadow(color: .black.opacity(0.035), radius: 5, y: 2)
+            .contentShape(Capsule())
+            .onTapGesture { focus.wrappedValue = true }
+
+            if focus.wrappedValue {
+                Button(action: cancel) {
+                    if typeSize.isAccessibilitySize {
+                        Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
+                    } else {
+                        Text("Abbrechen").fixedSize().frame(minHeight: 44)
+                    }
+                }
+                .accessibilityLabel("Suche abbrechen")
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .background(FonadoStyle.background)
     }
 }
 
@@ -111,7 +232,7 @@ struct RootView: View {
                     Group {
                         switch destination {
                         case .favorites: FavoritesView()
-                        case .recents: RecentsView(directory: customer.addressBook)
+                        case .recents: RecentsView(team: customer.teamDirectory, directory: customer.addressBook)
                         case .keypad: DialpadView()
                         case .contacts: ContactsTabView()
                         case .team: TeamView()
@@ -119,21 +240,12 @@ struct RootView: View {
                     }
                     .background(FonadoStyle.background)
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(destination.rawValue)
-                                .font(FonadoStyle.font(.largeTitle, weight: .bold))
-                                .accessibilityAddTraits(.isHeader)
-                            Text(phone.registration.label + " · " + phone.networkLabel)
-                                .font(FonadoStyle.font(.caption, weight: .medium)).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.vertical, 10)
-                        .background(FonadoStyle.background)
+                        ConnectionCaption(tab: destination)
                     }
                     .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        FonadoBrandToolbar()
+                        HomeTitle(tab: destination)
                         ToolbarItem(placement: .topBarTrailing) {
                             AvailabilityProfileMenu()
                         }
@@ -201,7 +313,7 @@ struct FavoritesView: View {
     @Environment(\.openURL) private var openURL
     @StateObject private var directory = ContactsDirectory()
     @State private var query = ""
-    @State private var searching = false
+    @FocusState private var searching: Bool
     @State private var edit = false
     @State private var selected: DeviceContact?
 
@@ -243,7 +355,7 @@ struct FavoritesView: View {
                 }
             }.padding(20)
         }
-        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name oder Nummer")
+        .headerSearch(text: $query, focus: $searching, prompt: "Name oder Nummer")
         .sheet(isPresented: $edit, onDismiss: { phone.sheetClosed("favorites") }) { FavoriteEditor() }
         .onChange(of: phone.call?.id) { _, id in if id != nil { edit = false; selected = nil } }
         .onChange(of: customer.signedIn) { _, signedIn in if !signedIn { edit = false; selected = nil } }
@@ -491,6 +603,7 @@ struct ContactLabel: View {
 }
 
 struct RecentsView: View {
+    @ObservedObject var team: TeamDirectory
     @EnvironmentObject private var phone: PhoneStore
     @EnvironmentObject private var customer: CustomerAccount
     @ObservedObject var directory: LDAPAddressBook
@@ -512,12 +625,16 @@ struct RecentsView: View {
     }
     var body: some View {
         let days = RecentCallDay.sections(phone.recents, missedOnly: missedOnly)
+        let teamContext = customer.recentTeamContext
         let scope = customer.recentAddressBookScope
         List {
             Picker("Anrufe", selection: $missedOnly) {
                 Text("Alle").tag(false)
                 Text("Verpasst").tag(true)
-            }.pickerStyle(.segmented).listRowBackground(Color.clear)
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
             if days.isEmpty {
                 ContentUnavailableView(missedOnly ? "Keine verpassten Anrufe" : "Noch keine Anrufe", systemImage: "phone")
                     .listRowBackground(Color.clear)
@@ -526,9 +643,9 @@ struct RecentsView: View {
               Section(title(day.id)) {
                 ForEach(day.groups) { group in
                   let recent = group.latest
-                  let contact = addressBook.displayContact(recent.contact, scope: scope)
+                  let contact = team.recentContact(addressBook.displayContact(recent.contact, scope: scope), context: teamContext)
                 NavigationLink {
-                    RecentCallGroupDetails(group: group, addressBook: addressBook, scope: scope)
+                    RecentCallGroupDetails(team: team, group: group, addressBook: addressBook, scope: scope)
                 } label: {
                     HStack(spacing: 12) {
                         Avatar(contact: contact)
@@ -557,12 +674,33 @@ struct RecentsView: View {
             }
               }
             }
+            // Keep the action inside the scrollable list, above the status and tab bar.
+            if !phone.recents.isEmpty {
+                Section {
+                    Button("Anrufliste löschen", role: .destructive) { clearConfirmation = true }
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                }
+            }
         }
         .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .bottom) {
-            if !phone.manager.historyStatus.isEmpty { Text(phone.manager.historyStatus).font(FonadoStyle.font(.caption)).foregroundStyle(.secondary).padding(8) }
+        .contentMargins(.top, 0, for: .scrollContent)
+        .listSectionSpacing(.custom(3))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !phone.manager.historyStatus.isEmpty {
+                Text(phone.manager.historyStatus)
+                    .font(FonadoStyle.font(.caption))
+                    .foregroundStyle(FonadoStyle.ink.opacity(0.68))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .background(FonadoStyle.background.ignoresSafeArea(edges: .bottom))
+            }
         }
         .onAppear { phone.manager.onHistoryRefresh?() }
+        .task(id: teamContext) { await customer.refreshRecentTeam() }
         .onChange(of: scope) { _, updated in addressBook.setScope(updated) }
         .refreshable {
             await MainActor.run {
@@ -570,12 +708,7 @@ struct RecentsView: View {
                 lookupRefresh = UUID()
                 phone.manager.onHistoryRefresh?()
             }
-        }
-        .toolbar {
-            ToolbarItem(placement: .bottomBar) {
-                Button("Anrufliste löschen", role: .destructive) { clearConfirmation = true }
-                    .disabled(phone.recents.isEmpty)
-            }
+            await customer.refreshRecentTeam(force: true)
         }
         .confirmationDialog(phone.manager.historyStatus.isEmpty ? "Anrufliste auf diesem Gerät löschen?" : "Anrufliste dieses Kontos auf allen Geräten löschen?", isPresented: $clearConfirmation, titleVisibility: .visible) {
             Button("Alle Anrufe löschen", role: .destructive) {
@@ -586,6 +719,8 @@ struct RecentsView: View {
 }
 
 struct RecentCallDetails: View {
+    @ObservedObject var team: TeamDirectory
+    @EnvironmentObject private var customer: CustomerAccount
     @EnvironmentObject private var phone: PhoneStore
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var directory = ContactsDirectory()
@@ -603,7 +738,8 @@ struct RecentCallDetails: View {
         return "\(seconds / 60) Min. \(seconds % 60) Sek."
     }
     var body: some View {
-        let contact = addressBook.displayContact(recent.contact, scope: scope)
+        let teamContext = phone.recents.contains { $0.id == recent.id } ? customer.recentTeamContext : nil
+        let contact = team.recentContact(addressBook.displayContact(recent.contact, scope: scope), context: teamContext)
         List {
             Section {
                 HStack(spacing: 14) {
@@ -691,73 +827,162 @@ struct NewPhoneContact: UIViewControllerRepresentable {
 }
 
 struct NumberKeys: View {
+    // Defaults preserve the keypad used to send tones during a call.
+    var keyHeight: CGFloat = 67
+    var columnGap: CGFloat = 16
+    var rowGap: CGFloat = 12
     let press: (String) -> Void
     private let keys = [("1", ""), ("2", "ABC"), ("3", "DEF"), ("4", "GHI"), ("5", "JKL"), ("6", "MNO"), ("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ"), ("*", ""), ("0", "+"), ("#", "")]
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3), spacing: 12) {
+        let digitSize = min(34, max(21, keyHeight * 0.45)).rounded()
+        let letterSize: CGFloat = digitSize > 31 ? 11 : 10
+        let shape = RoundedRectangle(cornerRadius: min(28, (keyHeight * 0.375).rounded()))
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: columnGap), count: 3), spacing: rowGap) {
             ForEach(keys, id: \.0) { key in
                 Button { press(key.0) } label: {
                     VStack(spacing: 0) {
-                        Text(key.0).font(FonadoStyle.font(size: 30, relativeTo: .title))
+                        Text(key.0).font(FonadoStyle.font(size: digitSize, relativeTo: .title))
                             .foregroundStyle(FonadoStyle.accent)
-                        Text(key.1.isEmpty ? " " : key.1).font(FonadoStyle.font(size: 10, relativeTo: .caption2)).tracking(2)
+                        Text(key.1.isEmpty ? " " : key.1)
+                            .font(FonadoStyle.font(size: letterSize, relativeTo: .caption2)).tracking(2)
+                            .dynamicTypeSize(...(keyHeight < 56 ? DynamicTypeSize.large : .accessibility5))
                             .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.primary).frame(maxWidth: .infinity, minHeight: 67)
-                    .background(FonadoStyle.surface, in: RoundedRectangle(cornerRadius: 25))
-                    .overlay { RoundedRectangle(cornerRadius: 25).strokeBorder(FonadoStyle.accent.opacity(0.06)) }
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity, minHeight: keyHeight, maxHeight: keyHeight < 56 ? keyHeight : nil)
+                    .contentShape(Rectangle())
+                    .background(FonadoStyle.surface, in: shape)
+                    .overlay { shape.strokeBorder(FonadoStyle.accent.opacity(0.06)) }
                 }.accessibilityLabel(key.0)
             }
         }
     }
 }
 
+private struct DialpadLayout {
+    let sideBySide: Bool
+    let width: CGFloat
+    let rowGap: CGFloat
+    let columnGap: CGFloat
+    let keyHeight: CGFloat
+    var actionHeight: CGFloat { max(48, keyHeight * 0.9) }
+
+    // Balance the whitespace above the number (status inset and text ascenders).
+    var topInset: CGFloat { sideBySide ? rowGap : 8 }
+    var bottomInset: CGFloat { sideBySide ? rowGap : 32 }
+
+    init(in size: CGSize) {
+        sideBySide = size.width >= 560 && size.height < 460
+        // In landscape, give the number and call controls their own column.
+        let contentWidth = max(0, size.width - 48)
+        width = min(372, sideBySide ? max(0, contentWidth - 24) / 2 : contentWidth)
+        columnGap = min(18, max(10, width * 0.045))
+        // In short landscape windows the three gaps and both margins shrink first.
+        rowGap = sideBySide
+            ? min(8, max(4, (size.height - 4 * 48) / 5))
+            : min(16, max(8, size.height * 0.022))
+        let keyWidth = (width - 2 * columnGap) / 3
+
+        // In portrait, allow 12% breathing room and reserve the readout plus six gaps.
+        // Four number rows and a slightly shorter call row share what remains.
+        let available = sideBySide
+            ? (size.height - 5 * rowGap) / 4
+            : (size.height * 0.88 - 80 - 6 * rowGap) / 4.9
+        keyHeight = max(sideBySide ? 44 : 48, min(available, keyWidth * 0.82, 88)).rounded(.down)
+    }
+}
+
 struct DialpadView: View {
     @EnvironmentObject private var phone: PhoneStore
     @State private var number = ""
+
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                Text(number.isEmpty ? "Nummer eingeben" : number)
-                    .font(FonadoStyle.font(.title)).multilineTextAlignment(.center)
-                    .foregroundStyle(number.isEmpty ? Color.secondary : Color.primary)
-                    .lineLimit(2).minimumScaleFactor(0.6)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("Telefonnummer")
-                    .accessibilityValue(number.isEmpty ? "Noch keine Nummer" : number)
-                    .accessibilityHint("Mit dem Wählpad eingeben. Lange drücken, um eine Nummer einzufügen.")
-                    .contextMenu {
-                        Button {
-                            if let pasted = UIPasteboard.general.string {
-                                number = String(pasted.filter { "0123456789+*#".contains($0) }.prefix(64))
-                            }
-                        } label: { Label("Nummer einfügen", systemImage: "doc.on.clipboard") }
-                        if !number.isEmpty {
-                            Button { UIPasteboard.general.string = number } label: { Label("Nummer kopieren", systemImage: "doc.on.doc") }
-                            Button(role: .destructive) { number = "" } label: { Label("Nummer löschen", systemImage: "delete.left") }
+        GeometryReader { proxy in
+            let layout = DialpadLayout(in: proxy.size)
+            ScrollView {
+                Group {
+                    if layout.sideBySide {
+                        HStack(spacing: 24) {
+                            VStack(spacing: layout.rowGap) {
+                                readout
+                                actions(layout)
+                            }.frame(width: layout.width)
+                            keys(layout)
                         }
+                    } else {
+                        VStack(spacing: layout.rowGap) {
+                            readout
+                            keys(layout)
+                            actions(layout)
+                        }.frame(width: layout.width)
                     }
-                    .padding(.top, 10)
-                Text("Intern oder extern anrufen")
-                    .font(FonadoStyle.font(.subheadline)).foregroundStyle(.secondary)
-                NumberKeys { if number.count < 64 { number += $0 } }
-                HStack(spacing: 20) {
-                    Button("+") { if number.isEmpty { number = "+" } }
-                        .frame(maxWidth: .infinity, minHeight: 56).font(FonadoStyle.font(.title2))
-                        .accessibilityLabel("Internationale Vorwahl")
-                    Button { phone.dial(number) } label: {
-                        Image(systemName: "phone.fill").font(FonadoStyle.font(.title2))
-                            .frame(maxWidth: .infinity, minHeight: 60)
-                    }
-                    .buttonStyle(FonadoCallButtonStyle())
-                    .disabled(number.isEmpty || phone.busy).accessibilityLabel("Nummer anrufen")
-                    Button { if !number.isEmpty { number.removeLast() } } label: {
-                        Image(systemName: "delete.left").font(FonadoStyle.font(.title2)).frame(maxWidth: .infinity, minHeight: 56)
-                    }.accessibilityLabel("Letzte Ziffer löschen")
                 }
-            }.frame(maxWidth: 340).padding(24).frame(maxWidth: .infinity)
-        }.scrollDismissesKeyboard(.interactively)
+                .padding(.top, layout.topInset)
+                .padding(.bottom, layout.bottomInset)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private var readout: some View {
+        VStack(spacing: 8) {
+            Text(number.isEmpty ? "Nummer eingeben" : number)
+                .font(FonadoStyle.font(.title)).multilineTextAlignment(.center)
+                .foregroundStyle(number.isEmpty ? Color.secondary : Color.primary)
+                .lineLimit(number.isEmpty ? 1 : 2).minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Telefonnummer")
+                .accessibilityValue(number.isEmpty ? "Noch keine Nummer" : number)
+                .accessibilityHint("Mit dem Wählpad eingeben. Lange drücken, um eine Nummer einzufügen.")
+                .contextMenu {
+                    Button {
+                        if let pasted = UIPasteboard.general.string {
+                            number = String(pasted.filter { "0123456789+*#".contains($0) }.prefix(64))
+                        }
+                    } label: { Label("Nummer einfügen", systemImage: "doc.on.clipboard") }
+                    if !number.isEmpty {
+                        Button { UIPasteboard.general.string = number } label: { Label("Nummer kopieren", systemImage: "doc.on.doc") }
+                        Button(role: .destructive) { number = "" } label: { Label("Nummer löschen", systemImage: "delete.left") }
+                    }
+                }
+            Text("Intern oder extern anrufen")
+                .font(FonadoStyle.font(.subheadline)).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private func keys(_ layout: DialpadLayout) -> some View {
+        NumberKeys(keyHeight: layout.keyHeight, columnGap: layout.columnGap, rowGap: layout.rowGap) {
+            if number.count < 64 { number += $0 }
+        }
+        // Keep the four rows within reach even with enlarged letter captions.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .frame(width: layout.width)
+    }
+
+    private func actions(_ layout: DialpadLayout) -> some View {
+        HStack(spacing: layout.columnGap) {
+            Button { if number.isEmpty { number = "+" } } label: {
+                Text("+").frame(maxWidth: .infinity, minHeight: layout.actionHeight).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Internationale Vorwahl")
+            Button { phone.dial(number) } label: {
+                Image(systemName: "phone.fill")
+                    .frame(maxWidth: .infinity, minHeight: layout.actionHeight)
+            }
+            .buttonStyle(FonadoCallButtonStyle())
+            .disabled(number.isEmpty || phone.busy).accessibilityLabel("Nummer anrufen")
+            Button { if !number.isEmpty { number.removeLast() } } label: {
+                Image(systemName: "delete.left")
+                    .frame(maxWidth: .infinity, minHeight: layout.actionHeight).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Letzte Ziffer löschen")
+        }
+        .font(FonadoStyle.font(size: min(26, max(20, layout.actionHeight * 0.35)), weight: .semibold, relativeTo: .title2))
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 
@@ -969,6 +1194,9 @@ struct SettingsView: View {
                     NavigationLink { CallForwardingView() } label: {
                         Label("Anrufumleitung", systemImage: "arrowshape.turn.up.right")
                     }
+                    NavigationLink { WatchCallSettings() } label: {
+                        Label("Apple Watch", systemImage: "applewatch")
+                    }
                 } header: { SettingsHeader("Telefonie") }
                 Section {
                     Picker(selection: $startTab) {
@@ -990,12 +1218,9 @@ struct SettingsView: View {
                             .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
                     } label: { Label("Über Fonado", systemImage: "info.circle") }
                 } footer: {
-                    VStack(spacing: 2) {
-                        FonadoWordmark(width: 104)
-                        Text(Self.versionLabel)
-                            .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
-                    }
-                    .frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.top, 10)
+                    Text(Self.versionLabel)
+                        .font(FonadoStyle.font(.footnote)).foregroundStyle(FonadoStyle.secondaryInk)
+                        .frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.top, 10)
                 }
             }
             .listSectionSpacing(16)
@@ -1045,19 +1270,23 @@ struct PrivacyPolicyLink: View {
 }
 
 struct RecentCallGroupDetails: View {
+    @ObservedObject var team: TeamDirectory
+    @EnvironmentObject private var phone: PhoneStore
+    @EnvironmentObject private var customer: CustomerAccount
     let group: RecentCallGroup
     @ObservedObject var addressBook: RecentCallAddressBook
     let scope: RecentCallAddressBook.Scope?
     var body: some View {
         if group.calls.count == 1 {
-            RecentCallDetails(recent: group.latest, addressBook: addressBook, scope: scope)
+            RecentCallDetails(team: team, recent: group.latest, addressBook: addressBook, scope: scope)
         } else {
+            let teamContext = phone.recents.contains { $0.id == group.id } ? customer.recentTeamContext : nil
             List(group.calls) { call in
                 NavigationLink {
-                    RecentCallDetails(recent: call, addressBook: addressBook, scope: scope)
+                    RecentCallDetails(team: team, recent: call, addressBook: addressBook, scope: scope)
                 } label: {
                     VStack(alignment: .leading) {
-                        Text(addressBook.displayContact(call.contact, scope: scope).name)
+                        Text(team.recentContact(addressBook.displayContact(call.contact, scope: scope), context: teamContext).name)
                         Text(call.date, format: .dateTime.hour().minute().second()).foregroundStyle(.secondary)
                     }
                 }

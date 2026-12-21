@@ -78,7 +78,7 @@ private struct TeamContent: View {
         }
         .background(TeamStyle.background)
         #if os(iOS)
-        .searchable(text: $query, prompt: "Name, E-Mail oder interne Nummer")
+        .headerSearch(text: $query, prompt: "Name, E-Mail oder interne Nummer")
         #endif
         .toolbar {
             #if os(macOS)
@@ -930,36 +930,5 @@ private struct ProfileEditorView:View {
         if !delete { profiles.append(.init(id:context.profile.id,name:name.trimmingCharacters(in:.whitespacesAndNewlines),deviceIDs:selected.sorted())) }
         let active = delete && context.snapshot.settings.activeProfile.id == context.profile.id ? "standard" : context.snapshot.settings.activeProfile.id
         if await customer.saveAvailability(["device_profiles":profiles.map(\.requestValue),"active_profile_id":active],expectedRevision:context.snapshot.revision) { dismiss() }
-    }
-}
-
-
-/// The company's directory remains available without permission to read device contacts.
-struct TeamAddressBookSection: View {
-    @EnvironmentObject private var customer: CustomerAccount
-    @ObservedObject var directory: TeamDirectory
-    let query: String
-    var body: some View {
-        if let context = directory.context {
-            Section(directory.snapshot?.tenantName ?? "Firmenadressbuch") {
-                if directory.isLoading && directory.snapshot == nil {
-                    ProgressView("Firmenadressbuch laden …")
-                } else if let error = directory.errorMessage {
-                    Text(error).font(FonadoStyle.font(.footnote)).foregroundStyle(.secondary)
-                    Button("Firmenadressbuch aktualisieren") { Task { await customer.refreshTeam() } }
-                } else {
-                    ForEach(directory.members(matching: query)) { member in
-                        VStack(alignment: .leading, spacing: 8) {
-                            TeamMemberRow(member: member, isSelf: member.id == context.accountID)
-                            if member.id != context.accountID, member.number != nil {
-                                Button { customer.callTeamMember(member) } label: {
-                                    Label("Intern anrufen", systemImage: "phone")
-                                }.buttonStyle(.borderless).disabled(!customer.canCallTeamMember(member))
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

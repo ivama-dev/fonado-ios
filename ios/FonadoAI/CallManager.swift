@@ -21,7 +21,7 @@ final class CallManager: ObservableObject {
     private var holdTimeout: Task<Void, Never>?
     private var transferTimeout: Task<Void, Never>?
     var controlledCall: CallSession? { consultation ?? call }
-    var canTransfer: Bool { call?.phase == .active && call?.holdPending == false && call?.isRemoteHeld == false && transferPhase == .idle && !consultationPending && consultation == nil }
+    var canTransfer: Bool { reportedAudioID != "wrist" && call?.phase == .active && call?.holdPending == false && call?.isRemoteHeld == false && transferPhase == .idle && !consultationPending && consultation == nil }
     // A delayed tap from a closing sheet must never control the next call.
     func canTransfer(callID: UUID) -> Bool { call?.id == callID && canTransfer }
 

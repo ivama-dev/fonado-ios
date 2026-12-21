@@ -65,6 +65,18 @@ final class TeamDirectory: ObservableObject {
         }
     }
 
+    // History keeps its own IDs, dial strings and cached values. Resolve just
+    // the displayed name against the current, validated team on each render.
+    func recentContact(_ original: Contact, context expected: TeamContext?) -> Contact {
+        guard let expected, context == expected,
+              original.name.isEmpty || original.name == original.number,
+              (2...6).contains(original.number.count),
+              let match = snapshot?.resolvedContact(number: original.number),
+              !match.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return original }
+        return Contact(id: original.id, name: match.name, role: original.role, number: original.number)
+    }
+
     // A user can browse a different company in Team. Only the phone's company
     // can supply extension targets for the active call.
     func transferMembers(matching query: String, tenantID: String?, showOnEmpty: Bool = false) -> [TeamMember] {

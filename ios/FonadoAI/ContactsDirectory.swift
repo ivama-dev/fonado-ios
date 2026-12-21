@@ -112,12 +112,15 @@ final class ContactsDirectory: ObservableObject {
                 let value = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !value.isEmpty else { return nil }
                 let label = entry.label.map { CNLabeledValue<NSString>.localizedString(forLabel: $0) } ?? "Telefon"
-                return DevicePhoneNumber(id: entry.identifier, label: label, value: value)
+                let fax = [CNLabelPhoneNumberHomeFax, CNLabelPhoneNumberWorkFax, CNLabelPhoneNumberOtherFax]
+                    .contains(entry.label ?? "") || label.localizedCaseInsensitiveContains("fax")
+                return DevicePhoneNumber(id: entry.identifier, label: label, value: value, isFax: fax)
             }
             guard !numbers.isEmpty else { return }
             let formatted = CNContactFormatter.string(from: contact, style: .fullName) ?? ""
             let name = !formatted.isEmpty ? formatted : (!contact.organizationName.isEmpty ? contact.organizationName : numbers[0].value)
-            result.append(DeviceContact(id: contact.identifier, name: name, numbers: numbers))
+            result.append(DeviceContact(id: contact.identifier, name: name, numbers: numbers,
+                                        organization: contact.organizationName))
         }
         try Task.checkCancellation()
         return result

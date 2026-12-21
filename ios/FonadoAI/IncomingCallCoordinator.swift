@@ -65,6 +65,8 @@ extension IncomingCallReporting {
 /// Transport/CallKit adapters are injected so races can be checked without an iPhone.
 @MainActor
 final class IncomingCallCoordinator {
+    enum RingAction { case answer, decline }
+
     private struct Pending {
         let uuid: UUID
         let callID: String
@@ -75,10 +77,23 @@ final class IncomingCallCoordinator {
         var connected = false
         var accepting = false
         var answer: ((Bool) -> Void)?
+        var controlRequested = false
+
+        var ringingID: UUID? {
+            reported && !controlRequested && answer == nil && !accepting && !connected ? uuid : nil
+        }
     }
     private let reporter: IncomingCallReporting
     private let clock: () -> Date
-    private var pending: Pending?
+    private var pending: Pending? {
+        didSet {
+            // Secondary controls exist only after the system accepts this call.
+            // Changes to the caller's display name must not trigger another alert.
+            if oldValue?.ringingID != pending?.ringingID {
+                onRingingChange(ringingCall?.id)
+            }
+        }
+    }
     private var tombstones: [String: Date] = [:]
     private var reporting: Set<UUID> = []
     private var deferredEnds: [UUID: SystemCallEnd] = [:]
@@ -92,6 +107,7 @@ final class IncomingCallCoordinator {
     var acceptSIP: (UUID, @escaping (Bool) -> Void) -> Void = { _, done in done(false) }
     var endSIP: (UUID) -> Void = { _ in }
     var changed: () -> Void = {}
+    var onRingingChange: (UUID?) -> Void = { _ in }
     var trace: (String) -> Void = { _ in }
 
     init(reporter: IncomingCallReporting, clock: @escaping () -> Date = Date.init) {
@@ -100,6 +116,11 @@ final class IncomingCallCoordinator {
     var busy: Bool { pending != nil }
     var sipID: UUID? { pending?.sipID }
     var systemID: UUID? { pending?.uuid }
+    var presentedCaller: Contact? { pending?.contact }
+    var ringingCall: (id: UUID, contact: Contact?)? {
+        guard let pending, let id = pending.ringingID, pending.expiresAt > clock() else { return nil }
+        return (id, pending.contact)
+    }
     func owns(_ sipID: UUID) -> Bool { pending?.sipID == sipID }
 
     /// Every VoIP delivery is reported immediately, including malformed/expired pushes.
@@ -187,8 +208,26 @@ final class IncomingCallCoordinator {
         return true
     }
 
-    func requestAnswer() { if let id = systemID { reporter.requestAnswer(id: id) } }
-    func requestEnd() { if let id = systemID { reporter.requestEnd(id: id) } }
+    /// A delayed decline must never become a hang-up or affect the next call.
+    @discardableResult
+    func respondToRing(_ action: RingAction, id: UUID) -> Bool {
+        guard ringingCall?.id == id else { return false }
+        switch action {
+        case .answer: requestAnswer()
+        case .decline: requestEnd()
+        }
+        return true
+    }
+    func requestAnswer() {
+        guard let id = systemID else { return }
+        pending?.controlRequested = true
+        reporter.requestAnswer(id: id)
+    }
+    func requestEnd() {
+        guard let id = systemID else { return }
+        pending?.controlRequested = true
+        reporter.requestEnd(id: id)
+    }
     func requestMute(_ muted: Bool) { if let id = systemID { reporter.requestMute(id: id, muted: muted) } }
 
     func updateResolvedContact(_ contact: Contact, sipID: UUID) {

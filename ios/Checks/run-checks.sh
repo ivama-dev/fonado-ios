@@ -29,6 +29,11 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift FonadoAI/SIPAccount.swift FonadoAI/SIPCore.swift FonadoAI/Diagnostics.swift \
   FonadoAI/IncomingCallCoordinator.swift Checks/IncomingCallChecks.swift -o "$CHECK_BUILD_DIR/IncomingCallChecks"
 "$CHECK_BUILD_DIR/IncomingCallChecks"
+swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
+  FonadoAI/CallSession.swift FonadoAI/SIPAccount.swift FonadoAI/SIPCore.swift FonadoAI/Diagnostics.swift \
+  FonadoAI/IncomingCallCoordinator.swift FonadoAI/WatchCallNotifications.swift Checks/WatchCallNotificationChecks.swift \
+  -o "$CHECK_BUILD_DIR/WatchCallNotificationChecks"
+"$CHECK_BUILD_DIR/WatchCallNotificationChecks"
 plutil -lint FonadoAI.xcodeproj/project.pbxproj
 python3 Checks/privacy-manifest-checks.py
 
@@ -40,6 +45,7 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift Checks/CloudHistoryChecks.swift -o "$CHECK_BUILD_DIR/CloudHistoryChecks"
 "$CHECK_BUILD_DIR/CloudHistoryChecks"
 python3 Checks/cloud-history-sync-checks.py
+python3 Checks/recent-team-integration.py
 
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift FonadoAI/SIPAccount.swift FonadoAI/SystemCallActivity.swift \
@@ -52,9 +58,13 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   Checks/TeamDirectoryChecks.swift -o "$CHECK_BUILD_DIR/TeamDirectoryChecks"
 "$CHECK_BUILD_DIR/TeamDirectoryChecks"
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
-  FonadoAI/CallSession.swift FonadoAI/TeamMember.swift FonadoAI/LDAPAddressBook.swift \
+  FonadoAI/CallSession.swift FonadoAI/TeamMember.swift FonadoAI/DeviceContact.swift FonadoAI/LDAPAddressBook.swift \
   Checks/LDAPAddressBookChecks.swift -o "$CHECK_BUILD_DIR/LDAPAddressBookChecks"
 "$CHECK_BUILD_DIR/LDAPAddressBookChecks"
+swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
+  FonadoAI/CallSession.swift FonadoAI/TeamMember.swift FonadoAI/DeviceContact.swift FonadoAI/LDAPAddressBook.swift \
+  Checks/UnifiedContactChecks.swift -o "$CHECK_BUILD_DIR/UnifiedContactChecks"
+"$CHECK_BUILD_DIR/UnifiedContactChecks"
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift FonadoAI/TeamMember.swift Checks/DeviceProfileChecks.swift \
   -o "$CHECK_BUILD_DIR/DeviceProfileChecks"
@@ -72,3 +82,9 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
 python3 Checks/favorite-sync-checks.py
 python3 Checks/account-deletion-checks.py
 python3 Checks/microsoft-login-checks.py
+
+swiftc -parse-as-library -D FONADO_WRIST -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
+  FonadoAI/CallSession.swift FonadoAI/SIPAccount.swift FonadoAI/SIPCore.swift FonadoAI/Diagnostics.swift \
+  FonadoAI/IncomingCallCoordinator.swift FonadoAI/WatchCallNotifications.swift WristShared/WristPacket.swift \
+  Checks/WristChecks.swift -o "$CHECK_BUILD_DIR/WristChecks"
+"$CHECK_BUILD_DIR/WristChecks"

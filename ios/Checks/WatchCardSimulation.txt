@@ -1,0 +1,47 @@
+Fonado Watch Audio, 21. Dezember 2026
+iPhone 17, iOS 27.0 Simulator, Liblinphone 5.5.23 und mediastreamer2
+Separates lokales C-Testprogramm ohne Konto oder Telefonverbindung.
+Die Softwarefilter liefen im SDK-Takt mit synthetischen Testwerten.
+Das Gerät wurde zweimal registriert und die Liste jeweils neu geladen.
+Core-Hintergrundaufgaben standen im eigenständigen Testprogramm nicht zur Verfügung.
+Der Test belegt weder die Zustellung an eine Uhr noch die Sprachqualität.
+Auszug aus der Testausgabe
+
+TEST Start
+TEST SDK started, no accounts
+TEST Before: AU: [default] / AU: [default]
+TEST Device: [default] | AU | AU: [default]
+TEST Device: [MicrophoneBuiltIn] | AU | AU: [MicrophoneBuiltIn] [Microphone]
+TEST Device: [Speaker] | AU | AU: [Speaker] [Speaker]
+TEST Device: Audio Queue Device | AQ | AQ: Audio Queue Device [Unknown]
+TEST Device: Fonado Watch | FonadoWatch | FonadoWatch: Fonado Watch [Headset]
+TEST PASS: one Watch device, both capabilities, defaults unchanged
+TEST PASS: per-call duplex device roundtrip
+TEST card ref_count = 2
+TEST PASS: real SDK ticker and bit-exact 16kHz mono software loopback
+TEST PASS: shutdown
+
+Zusätzlich erfolgte ein Anruf zwischen zwei isolierten Liblinphone-Instanzen über
+127.0.0.1. Die Hardwaretreiber waren entfernt. Das Testprogramm verwendete
+ausschließlich generierte Töne und erfasste kein Mikrofonsignal. Es aktivierte
+die CallKit-Option der Bibliothek und simulierte die Aktivierung der Audiositzung.
+Es nutzte keine echte CallKit-Oberfläche und keine Watch. Die SIP-Signalisierung
+blieb lokal. Für Sprache war SRTP verpflichtend.
+
+Die Gerätewahl nur über die Annahmeparameter ließ beim ersten Versuch den
+stummen Standardtreiber aktiv. Mit zusätzlicher Zuordnung zum konkreten
+Anruf vor dessen Annahme griff der Watch-Treiber in beiden Richtungen.
+
+TEST Start
+TEST Both cores started without accounts, physical sound drivers removed
+TEST PASS: synthetic incoming call 127.0.0.1 with mandatory SRTP
+TEST before accept: FonadoWatch: Fonado Watch [Headset] FonadoWatch: Fonado Watch [Headset]
+TEST state=8, ready=1, input=FonadoWatch: Fonado Watch [Headset] output=FonadoWatch: Fonado Watch [Headset]
+TEST PASS: accepted call reached StreamsRunning with both Watch filters and SRTP
+TEST remote test tone peak=7212
+TEST local test tone peak=10570
+TEST PASS: synthetic tones arrived in both directions, filters stopped
+TEST PASS: original defaults retained after hangup
+
+Zur Wiederholung aus dem Verzeichnis ios
+bash Checks/WatchCardSimulator.sh /vollständiger/Pfad/zu/SourcePackages/artifacts/linphone-sdk-swift-ios

@@ -4,12 +4,14 @@ struct DevicePhoneNumber: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let value: String
+    var isFax = false
 }
 
 struct DeviceContact: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let numbers: [DevicePhoneNumber]
+    var organization: String = ""
 
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,7 +32,7 @@ struct DeviceContact: Identifiable, Equatable, Sendable {
         return numbers.first { Self.normalizedPhoneNumber($0.value) == target }
     }
     func containsPhoneNumber(_ value: String) -> Bool { matchingPhoneNumber(value) != nil }
-    private static func normalizedPhoneNumber(_ value: String) -> String {
+    static func normalizedPhoneNumber(_ value: String) -> String {
         let digits = value.filter { $0.isNumber || $0 == "+" || $0 == "*" || $0 == "#" }
         if digits.hasPrefix("00") { return "+" + digits.dropFirst(2) }
         // Austria is the current tenant dialling region; match national contacts

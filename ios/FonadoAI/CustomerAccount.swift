@@ -470,7 +470,7 @@ final class CustomerAccount: ObservableObject {
     private func request<T: Decodable>(_ path: String, body: [String: String]? = nil) async throws -> T {
         try await requestData(path, bodyData: body.map { try JSONEncoder().encode($0) })
     }
-    private func requestData<T: Decodable>(_ path: String, bodyData: Data? = nil, cloud: Bool = false, retry: Bool = true) async throws -> T {
+    private func requestData<T: Decodable>(_ path: String, bodyData: Data? = nil, cloud: Bool = false, retry: Bool = true, passive: Bool = false) async throws -> T {
         let base = cloud ? URL(string: "https://api.fonado.ai/v1/cloud/")! : endpoint
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -486,6 +486,8 @@ final class CustomerAccount: ObservableObject {
         guard loginGeneration == generation else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw PhoneError.message("Keine Antwort vom Kontodienst.") }
         guard (200..<300).contains(http.statusCode) else {
+            // A speculative caller lookup must never refresh, revoke or switch the login.
+            guard !passive else { throw CancellationError() }
             let authenticated = cloud || !["verify", "device/verify", "password", "code"].contains(path)
             let reason = MicrosoftAccess.rejection(status: http.statusCode, data: data)
             if authenticated, http.statusCode == 401 || reason != nil {
@@ -810,7 +812,7 @@ final class CustomerAccount: ObservableObject {
         guard signedIn, addressBook.enabled, addressBook.configured,
               let context = addressBook.context, context.accountID == accountID,
               addressBookTenant?.id == context.tenantID, activeCloudMembership?.id == context.tenantID,
-              let historyGeneration = historySync?.generationForAddressBook(user: context.accountID, tenant: context.tenantID)
+              let historyGeneration = historySync?.generationForHistory(user: context.accountID, tenant: context.tenantID)
         else { return nil }
         return .init(team: context, historyGeneration: historyGeneration)
     }
@@ -828,25 +830,80 @@ final class CustomerAccount: ObservableObject {
                        role: contact.cardCompany ?? "Adressbuch", number: number)
     }
 
-    private func fetchAddressBookContact(_ number: String, tenant: String) async throws -> LDAPContact? {
+    private func fetchAddressBookContact(_ number: String, tenant: String, passive: Bool = false) async throws -> LDAPContact? {
         struct Result: Decodable { let tenant_id: String; let contact: LDAPContact? }
         let body = try JSONEncoder().encode(["tenant_id": tenant, "number": number])
-        let result: Result = try await requestData("addressbook/lookup", bodyData: body, cloud: true)
+        let result: Result = try await requestData("addressbook/lookup", bodyData: body, cloud: true, passive: passive)
         guard result.tenant_id == tenant else { throw CocoaError(.fileReadCorruptFile) }
         return result.contact
     }
 
+    private func incomingDirectoryContact(_ match: LDAPContact?, number: String) -> Contact? {
+        guard let contact = match,
+              !contact.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !contact.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return Contact(id: "ldap:" + contact.id, name: contact.cardName,
+                       role: contact.cardCompany ?? "Adressbuch", number: number)
+    }
+
+    #if os(iOS)
+    /// PushKit can arrive before either account summary. Never select a tenant or
+    /// alter directory state here. Only the already bound phone may request a name.
+    private func lookupWatchDirectory(_ number: String) async -> Contact? {
+        guard SIPConnectedLine.validNumber(number), (7...20).contains(number.drop(while: { $0 == "+" }).count),
+              let phone, let saved = rememberedSession,
+              let selected = cloudSelection, let bound = phone.cloudPushBinding,
+              let tenant = selected["tenant_id"], !tenant.isEmpty, bound["tenant_id"] == tenant,
+              let endpoint = selected["endpoint_id"], !endpoint.isEmpty, bound["endpoint_id"] == endpoint,
+              bound["device_id"] == deviceID, saved.device_id == deviceID,
+              !saved.user_id.isEmpty, selected["account_id"] == saved.user_id else { return nil }
+        let generation = loginGeneration
+        func current() -> Bool {
+            guard !Task.isCancelled, signedIn, !accountDeletionPending, configuringTenantID == nil,
+                  UserDefaults.standard.bool(forKey: WatchCallNotifications.enabledKey),
+                  loginGeneration == generation, !token.isEmpty, token == saved.token,
+                  rememberedSession?.user_id == saved.user_id, rememberedSession?.device_id == deviceID,
+                  rememberedSession?.token == token, rememberedSession?.expires_at == saved.expires_at,
+                  saved.expires_at > Int(Date().timeIntervalSince1970),
+                  accountID.isEmpty || accountID == saved.user_id,
+                  self.phone === phone, phone.hasSavedPassword, phone.cloudPushActive,
+                  phone.account.username == endpoint, cloudSelection == selected, phone.cloudPushBinding == bound
+            else { return false }
+            // If loading completed during the request, its permissions also apply.
+            if let context = addressBook.context {
+                return addressBookResolvesIncoming && context.accountID == saved.user_id &&
+                    context.tenantID == tenant && activeCloudMembership?.id == tenant
+            }
+            return !accountLoaded || (busy && historyMemberships == nil)
+        }
+        struct Status: Decodable {
+            let tenant_id: String
+            let enabled, configured, resolve_incoming: Bool
+        }
+        guard current() else { return nil }
+        do {
+            let status: Status = try await requestData("addressbook/status",
+                bodyData: JSONEncoder().encode(["tenant_id": tenant]), cloud: true, passive: true)
+            guard current(), status.tenant_id == tenant, status.enabled, status.configured,
+                  status.resolve_incoming else { return nil }
+            let match = try await fetchAddressBookContact(number, tenant: tenant, passive: true)
+            guard current() else { return nil }
+            return incomingDirectoryContact(match, number: number)
+        } catch { return nil }
+    }
+    #endif
+
     private func lookupAddressBook(_ number: String) async -> Contact? {
-        guard addressBookResolvesIncoming, let context = addressBook.context,
+        #if os(iOS)
+        if addressBook.context == nil { return await lookupWatchDirectory(number) }
+        #endif
+        guard !Task.isCancelled, addressBookResolvesIncoming, let context = addressBook.context,
               addressBookTenant?.id == context.tenantID, activeCloudMembership?.id == context.tenantID else { return nil }
         do {
             let match = try await fetchAddressBookContact(number, tenant: context.tenantID)
             guard !Task.isCancelled, addressBookResolvesIncoming, addressBook.context == context,
-                  addressBookTenant?.id == context.tenantID, activeCloudMembership?.id == context.tenantID,
-                  let contact = match,
-                  !contact.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return Contact(id: "ldap:" + contact.id, name: contact.cardName,
-                           role: contact.cardCompany ?? "Adressbuch", number: number)
+                  addressBookTenant?.id == context.tenantID, activeCloudMembership?.id == context.tenantID else { return nil }
+            return incomingDirectoryContact(match, number: number)
         } catch { return nil }
     }
 
@@ -955,6 +1012,23 @@ final class CustomerAccount: ObservableObject {
             teamPresence = nil; presenceContactNames = [:]
         }
     }
+    // Team access is independent of the optional external address book. Never
+    // resolve phone history with a different company selected in the Team tab.
+    var recentTeamContext: TeamContext? {
+        guard signedIn, !accountDeletionPending, let context = teamContext,
+              context.accountID == accountID, context.sessionID == teamSessionID,
+              activeCloudMembership?.id == context.tenantID,
+              historySync?.generationForHistory(user: accountID, tenant: context.tenantID) != nil
+        else { return nil }
+        return context
+    }
+
+    func refreshRecentTeam(force: Bool = false) async {
+        guard recentTeamContext != nil, !teamDirectory.isLoading, !teamDirectory.isSavingName,
+              force || teamDirectory.snapshot == nil else { return }
+        await refreshTeam()
+    }
+
     func refreshTeam() async {
         #if DEBUG
         if let teamPreviewSnapshot {
@@ -1407,6 +1481,11 @@ struct CustomerAccountView: View {
                         Text("Melde dich mit deiner E-Mail-Adresse oder deinem verknüpften Microsoft-Firmenkonto an.").foregroundStyle(.secondary)
                     }
                 }
+            } else {
+                FonadoWordmark(width: 128)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
             }
             if let receipt = customer.accountDeletionReceipt {
                 AccountDeletionReceiptSection(receipt: receipt)
@@ -1909,7 +1988,7 @@ private final class CloudCallHistorySync {
         manager.onHistoryDelete = { [weak self] ids in Task { await self?.remove(ids) } }
     }
     deinit { polling?.cancel() }
-    func generationForAddressBook(user: String, tenant: String) -> UUID? {
+    func generationForHistory(user: String, tenant: String) -> UUID? {
         guard context == Context(user: user, tenant: tenant) else { return nil }
         return generation
     }

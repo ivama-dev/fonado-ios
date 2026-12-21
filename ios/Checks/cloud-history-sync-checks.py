@@ -67,6 +67,9 @@ private extension CloudCallHistorySync {
             read: backend.read, delete: backend.delete)
         backend.response = payload(a)
         sync.selectForChecks(a)
+        let first = sync.generationForHistory(user: a.user, tenant: a.tenant)
+        precondition(first != nil && sync.generationForHistory(user: "other", tenant: a.tenant) == nil)
+        precondition(sync.generationForHistory(user: b.user, tenant: b.tenant) == nil)
         await sync.refreshForChecks()
         precondition(manager.recents.count == 1 && manager.recents[0].id == id)
         let attributes = try FileManager.default.attributesOfItem(atPath: sync.pathForChecks(a).path)
@@ -96,6 +99,8 @@ private extension CloudCallHistorySync {
         let pending = Task { await sync.refreshForChecks() }
         while backend.waiting == nil { await Task.yield() }
         sync.selectForChecks(b)
+        precondition(sync.generationForHistory(user: a.user, tenant: a.tenant) == nil)
+        precondition(sync.generationForHistory(user: b.user, tenant: b.tenant) != first)
         backend.waiting!.resume(returning: payload(a))
         backend.waiting = nil
         await pending.value
@@ -108,6 +113,7 @@ private extension CloudCallHistorySync {
         await sync.refreshForChecks()
         precondition(manager.recents.count == 1 && sync.pathForChecks(a) != sync.pathForChecks(b))
         sync.selectForChecks(nil)
+        precondition(sync.generationForHistory(user: b.user, tenant: b.tenant) == nil)
         precondition(manager.recents.isEmpty && manager.historyStatus.isEmpty)
         print("PASS: shared IDs, protected offline cache, unchanged revisions, deletion across clients, stale response/account isolation and logout")
     }

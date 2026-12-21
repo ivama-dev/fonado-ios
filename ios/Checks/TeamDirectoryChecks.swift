@@ -41,6 +41,58 @@ struct TeamDirectoryChecks {
                 preconditionFailure("Unsafe response accepted")
             } catch { }
         }
+        // The account may deliver history (including its offline cache) before
+        // the team arrives. The same row must follow changes without a new call.
+        let history = CloudHistoryPayload(schema_version: 1, tenant_id: context.tenantID,
+            self_user_id: context.accountID, revision: 1, not_modified: false,
+            collector_available: true, last_collected_at: 1700000100, entries: [
+                .init(id: UUID().uuidString, number: "101", incoming: true, started_at: 1700000003, duration_seconds: 0, outcome: "missed"),
+                .init(id: UUID().uuidString, number: "101", incoming: true, started_at: 1700000002, duration_seconds: 0, outcome: "missed"),
+                .init(id: UUID().uuidString, number: "101", incoming: false, started_at: 1700000001, duration_seconds: 12, outcome: "completed"),
+                .init(id: UUID().uuidString, number: "101", incoming: true, started_at: 1700000000, duration_seconds: 17, outcome: "completed")
+            ])
+        let rows = try history.validated(tenant: context.tenantID, user: context.accountID)
+        let raw = rows[0].contact
+        let recentTeam = TeamDirectory()
+        recentTeam.setContext(context)
+        precondition(recentTeam.recentContact(raw, context: context) == raw)
+        await recentTeam.refresh { snapshot }
+        let missed = RecentCallDay.sections(rows, missedOnly: true)
+        precondition(missed.count == 1 && missed[0].groups.count == 1 && missed[0].groups[0].calls.count == 2)
+        for row in rows {
+            let display = recentTeam.recentContact(row.contact, context: context)
+            precondition(display.name == "Anna Müller" && display.number == "101" && display.id == row.contact.id)
+            precondition(row.contact.name == "101" && UUID(uuidString: display.id) == row.id)
+        }
+        for other in [nil, TeamContext(tenantID: "beta", accountID: "owner", sessionID: context.sessionID),
+                      TeamContext(tenantID: "alpha", accountID: "different", sessionID: context.sessionID),
+                      TeamContext(tenantID: "alpha", accountID: "owner", sessionID: UUID())] {
+            precondition(recentTeam.recentContact(raw, context: other) == raw)
+        }
+        for number in ["anonymous", "100", "0101", "*101", "+101", "+436641234101"] {
+            let contact = Contact(id: "test", name: number, role: "Anruf", number: number)
+            precondition(recentTeam.recentContact(contact, context: context) == contact)
+        }
+        let named = Contact(id: "old", name: "Original", role: "Anruf", number: "101")
+        precondition(recentTeam.recentContact(named, context: context) == named)
+        let replacement = TeamMember(id: "b", name: "Bea Berger", email: "b@example.invalid",
+                                     number: "101", personalDeviceCount: 0, personalDevices: [])
+        func changedTeam(_ updated: [TeamMember]) -> TeamSnapshot {
+            TeamSnapshot(schemaVersion: 1, tenantID: "alpha", tenantName: "Alpha", revision: 4,
+                         selfUserID: "owner", members: [snapshot.members[1]] + updated)
+        }
+        await recentTeam.refresh { changedTeam([anna, replacement]) }
+        precondition(recentTeam.recentContact(raw, context: context) == raw)
+        await recentTeam.refresh { changedTeam([replacement]) }
+        precondition(recentTeam.recentContact(raw, context: context).name == "Bea Berger")
+        await recentTeam.refresh { throw TeamDirectoryError.invalidResponse }
+        precondition(recentTeam.recentContact(raw, context: context) == raw)
+        await recentTeam.refresh { snapshot }
+        recentTeam.setContext(nil)
+        precondition(recentTeam.recentContact(raw, context: context) == raw)
+        print("PASS: recent internal calls and missed groups use the current unique team name without altering IDs or callback numbers")
+        print("PASS: late team, reassignment, duplicates, unknown and anonymous calls, external suffixes, failed refresh and session isolation")
+
         let directory = TeamDirectory()
         directory.setContext(context)
         await directory.refresh { snapshot }
