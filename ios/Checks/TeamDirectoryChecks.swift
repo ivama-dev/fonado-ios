@@ -15,6 +15,50 @@ struct TeamDirectoryChecks {
         precondition(enriched.members[0].callContact(tenantID: "alpha")?.role == "Vertrieb")
         precondition(snapshot.members[0].position == nil && snapshot.members[0].mobileNumber == nil)
         let anna = snapshot.members[0]
+        do {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let now = Date(timeIntervalSince1970: 100000)
+            let selection = ["tenant_id":"alpha", "account_id":"owner", "endpoint_id":"ep"]
+            let scope = IncomingTeamNames.Scope(selection: selection, endpoint: "ep", device: "device")!
+            let binding = ["tenant_id":"alpha", "endpoint_id":"ep", "device_id":"device"]
+            precondition(scope.matches(binding) && !scope.matches(nil))
+            for key in binding.keys {
+                var other = binding
+                other[key] = "changed"
+                precondition(!scope.matches(other))
+            }
+            let names = IncomingTeamNames(file: file)
+            names.replace(with: enriched, scope: scope, now: now)
+            let data = try String(contentsOf: file, encoding: .utf8)
+            precondition(!data.contains("@") && !data.contains("664") && !data.contains("Vertrieb"))
+            let cold = IncomingTeamNames(file: file)
+            precondition(cold.contact("101", scope: scope, now: now)?.name == anna.name)
+            for number in ["+101", "0101", "1010", "anonymous", "+43664101"] {
+                precondition(cold.contact(number, scope: scope, now: now) == nil)
+            }
+            for seconds in [-1, 86400] {
+                precondition(cold.contact("101", scope: scope, now: now.addingTimeInterval(Double(seconds))) == nil)
+            }
+            precondition(IncomingTeamNames.Scope(selection: selection, endpoint:"wrong", device:"device") == nil)
+            for key in ["tenant_id", "endpoint_id", "account_id", "device_id"] {
+                var other = selection
+                other[key] = "changed"
+                let otherScope = IncomingTeamNames.Scope(selection: other, endpoint: other["endpoint_id"]!,
+                                                         device: other["device_id"] ?? "device")!
+                precondition(cold.contact("101", scope: otherScope, now: now) == nil)
+            }
+            let same = TeamMember(id: "other", name: "Test", email: "other@example.invalid",
+                                  number: "101", personalDeviceCount: 0, personalDevices: [])
+            let duplicate = TeamSnapshot(schemaVersion: 1, tenantID: "alpha", tenantName: "Test", revision: 5,
+                                         selfUserID: "owner", members: [anna, same])
+            cold.replace(with: duplicate, scope: scope, now: now)
+            precondition(IncomingTeamNames(file: file).contact("101", scope: scope, now: now) == nil)
+            cold.replace(with: enriched, scope: scope, now: now)
+            cold.clear()
+            precondition(cold.contact("101", scope: scope, now: now) == nil && !FileManager.default.fileExists(atPath: file.path))
+            print("PASS: minimal caller cache, cold start, expiry, exact match, duplicate removal, binding and logout")
+        }
         precondition(anna.matches("MULLER"))
         precondition(anna.matches("  Anna 101 "))
         precondition(anna.matches("EXAMPLE.AT"))

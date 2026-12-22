@@ -44,6 +44,25 @@ struct IncomingPush {
     }
 }
 
+// Only exact, presentation-allowed internal numbers can use the phone's team.
+// PushKit and the incoming INVITE must choose the same name, synchronously.
+enum IncomingCaller {
+    static func team(_ number: String, displayName: String = "", resolve: (String) -> Contact?) -> Contact? {
+        guard (2...6).contains(number.utf8.count), number.first != "0",
+              number.utf8.allSatisfy({ (48...57).contains($0) }),
+              !SIPConnectedLine.anonymous(displayName),
+              let match = resolve(number), match.number == number,
+              !match.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return match
+    }
+
+    static func sip(_ event: SIPCallEvent) -> Contact {
+        Contact(id: event.number, name: event.displayName.isEmpty ? event.number : event.displayName,
+                role: "Eingehend", number: event.number)
+    }
+}
+
 enum SystemCallEnd { case remote, unanswered, failed, declined }
 
 @MainActor
@@ -97,6 +116,7 @@ final class IncomingCallCoordinator {
     private var tombstones: [String: Date] = [:]
     private var reporting: Set<UUID> = []
     private var deferredEnds: [UUID: SystemCallEnd] = [:]
+    var resolveIncomingTeam: (String) -> Contact? = { _ in nil }
     var authorizePush: (IncomingPush) -> Bool = { _ in true }
     var handlesSIP: () -> Bool = { true }
     var pushStarted: (IncomingPush) -> Void = { _ in }
@@ -139,7 +159,9 @@ final class IncomingCallCoordinator {
             return
         }
         let authorized = authorizePush(push)
-        let contact = authorized ? push.callerContact : nil
+        let contact = authorized ? push.callerContact.map {
+            IncomingCaller.team($0.number, resolve: resolveIncomingTeam) ?? $0
+        } : nil
         guard push.expiresAt > clock(), tombstones[push.callID] == nil, pending == nil,
               canReceive(), authorized else {
             remember(push.callID)
@@ -185,8 +207,8 @@ final class IncomingCallCoordinator {
             }
             forwardSIP(event)
             guard let current = pending else { return true }
-            let contact = Contact(id: event.number, name: event.displayName.isEmpty ? event.number : event.displayName,
-                                  role: "Eingehend", number: event.number)
+            let contact = IncomingCaller.team(event.number, displayName: event.displayName,
+                                              resolve: resolveIncomingTeam) ?? IncomingCaller.sip(event)
             pending?.contact = contact
             reporter.update(id: current.uuid, contact: contact)
             if !current.reported && !reporting.contains(current.uuid) { reportCurrent(contact: contact, completion: {}) }
@@ -230,8 +252,18 @@ final class IncomingCallCoordinator {
     }
     func requestMute(_ muted: Bool) { if let id = systemID { reporter.requestMute(id: id, muted: muted) } }
 
+    // A validated team can arrive while CallKit is reporting, even before SIP.
+    // Always use the current identity. A former call's lookup cannot relabel a new one.
+    func refreshIncomingTeam() {
+        guard let current = pending, let caller = current.contact,
+              let match = IncomingCaller.team(caller.number, displayName: caller.name, resolve: resolveIncomingTeam),
+              match != caller else { return }
+        pending?.contact = match
+        if current.reported { reporter.update(id: current.uuid, contact: match) }
+    }
+
     func updateResolvedContact(_ contact: Contact, sipID: UUID) {
-        guard let current = pending, current.sipID == sipID else { return }
+        guard let current = pending, current.sipID == sipID, current.contact?.number == contact.number else { return }
         pending?.contact = contact
         if current.reported { reporter.update(id: current.uuid, contact: contact) }
     }

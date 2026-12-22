@@ -15,6 +15,11 @@ struct SystemCallActivityChecks {
                               contacts: contacts, callCapability: video ? .videoCall : .audioCall)
         }
         precondition(SystemCallActivity.contact(from: intent([person("100")]))?.number == "100")
+        let teamCaller = INPerson(personHandle: INPersonHandle(value: "550", type: .phoneNumber),
+                                  nameComponents: nil, displayName: "Alex Beispiel", image: nil,
+                                  contactIdentifier: nil, customIdentifier: nil)
+        let callback = SystemCallActivity.contact(from: intent([teamCaller]))
+        precondition(callback?.name == "Alex Beispiel" && callback?.number == "550")
         precondition(SystemCallActivity.contact(from: intent([person("+1 202 555 0133")]))?.number == "+12025550133")
         precondition(SystemCallActivity.contact(from: intent([person("100")], video: true)) == nil)
         precondition(SystemCallActivity.contact(from: intent([person("100"), person("101")])) == nil)

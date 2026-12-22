@@ -2,6 +2,12 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Version 0.2.10 (18) · Interner Test
+
+Beim ersten Klingeln übergibt Fonado den Namen aus dem Team der aktiven Telefonanlage und die Durchwahl als Rückrufziel an iOS. Auch bei einer erst später eintreffenden Teamliste wird derselbe Anruf aktualisiert. Der VoIP-Push enthält weiterhin keinen Namen. Die Apple-Telefon-App entscheidet über die Darstellung im Verlauf. Bereits beendete Anrufe werden nicht umgeschrieben.
+
+Nach dem Öffnen lädt Fonado das Team automatisch. Für einen Neustart im Hintergrund speichert die App die eindeutigen Durchwahlen und Namen für maximal 24 Stunden zur Anzeige im geschützten Cache. Der Abgleich ist an Firma, Konto, Gerätekennung und SIP-Endpunkt gebunden. Die App verwirft den Index beim Abmelden und beim Beginn einer neuen Anmeldung. Falls der Schlüsselbund beim Start gesperrt war, versucht Fonado den Zugriff beim Öffnen erneut.
+
 ## Version 0.2.9 (17)
 
 [Buildanleitung und Quellverweise für 0.2.9 (17)](Quellcode-0.2.9-17.md)

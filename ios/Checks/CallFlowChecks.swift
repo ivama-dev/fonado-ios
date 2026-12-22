@@ -172,6 +172,38 @@ struct CallFlowChecks {
     }
 
     @MainActor
+    static func checkIncomingTeam() async {
+        let core = FakeSIPCore()
+        let manager = CallManager(core: core, audio: FakeAudio(), diagnostics: Diagnostics())
+        let incoming = IncomingCallCoordinator(reporter: IntegrationReporter())
+        manager.attachIncomingCalls(incoming)
+        incoming.canReceive = { true }
+        let member = Contact(id: "team:a:m", name: "Alex Beispiel", role: "Team", number: "550")
+        for ready in [true, false] {
+            let id = UUID()
+            manager.resolveIncomingTeam = { ready && $0 == member.number ? member : nil }
+            manager.resolveContact = { number in
+                precondition(!ready, "An exact team match must not start a device contact lookup")
+                await Task.yield()
+                return Contact(id: "old", name: "Privat", role: "Mobil", number: number)
+            }
+            core.onEvent?(.call(SIPCallEvent(id: id, number: "550", displayName: "", state: .incoming,
+                                             signalingID: id.uuidString)))
+            precondition(manager.call?.original.name == (ready ? member.name : "550"))
+            if !ready {
+                await Task.yield()
+                manager.resolveIncomingTeam = { $0 == member.number ? member : nil }
+                manager.refreshIncomingTeam()
+            }
+            await settle()
+            precondition(incoming.ringingCall?.contact == member && manager.call?.displayedContact == member)
+            core.emit(id, .ended)
+            precondition(manager.recents.first?.contact.number == "550" && !incoming.busy)
+        }
+        print("PASS: incoming 550, immediate and late team names agree across native and in-app UI, callback retained")
+    }
+
+    @MainActor
     static func checkNativeRingingAudio() async {
         for audioFirst in [true, false] {
             let core = FakeSIPCore(), id = UUID()
@@ -575,6 +607,7 @@ struct CallFlowChecks {
             precondition(manager.registration == .failed(0), "Failed push restore must not announce ready")
         }
         await checkRingingAudio()
+        await checkIncomingTeam()
         await checkNativeRingingAudio()
         await checkNativeOutgoing()
         await checkNativeControls()

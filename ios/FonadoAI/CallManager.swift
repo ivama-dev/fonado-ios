@@ -44,6 +44,7 @@ final class CallManager: ObservableObject {
     @Published private(set) var networkLabel = "Netzwerk wird geprüft"
     @Published private(set) var preparingCall = false
     @Published private(set) var acceptingCall = false
+    var resolveIncomingTeam: (String) -> Contact? = { _ in nil }
     var resolveContact: ((String) async -> Contact?)?
     var resolveConnectedExtension: ((String) -> Contact?)?
     private var lookupTask: Task<Void, Never>?
@@ -103,6 +104,7 @@ final class CallManager: ObservableObject {
 
     func attachIncomingCalls(_ coordinator: IncomingCallCoordinator) {
         incomingCalls = coordinator
+        coordinator.resolveIncomingTeam = { [weak self] in self?.resolveIncomingTeam($0) }
         coordinator.forwardSIP = { [weak self] event in self?.receiveCall(event, systemRouted: true) }
         coordinator.acceptSIP = { [weak self] id, done in
             guard let self, self.call?.id == id else { done(false); return }
@@ -641,6 +643,16 @@ final class CallManager: ObservableObject {
         call?.connectedContact = contact
     }
 
+    func refreshIncomingTeam() {
+        guard call?.connectedContact == nil, call?.phase != .ending else { return }
+        incomingCalls?.refreshIncomingTeam()
+        guard let session = call, session.incoming,
+              let match = IncomingCaller.team(session.original.number, displayName: session.original.name,
+                                              resolve: resolveIncomingTeam) else { return }
+        lookupTask?.cancel()
+        if match != session.original { call?.original = match }
+    }
+
     private func receiveCall(_ event: SIPCallEvent, systemRouted: Bool = false) {
         if consultation?.id == event.id { receiveConsultation(event); return }
         if !systemRouted, incomingCalls?.receiveSIP(event) == true { return }
@@ -655,19 +667,20 @@ final class CallManager: ObservableObject {
             }
             pendingTask?.cancel(); operation = nil; preparingCall = false
             notice = nil
-            let contact = Contact(id: event.number, name: event.displayName.isEmpty ? event.number : event.displayName, role: "Eingehend", number: event.number)
-            call = CallSession(id: event.id, original: contact, incoming: true, phase: .incoming)
+            let member = IncomingCaller.team(event.number, displayName: event.displayName, resolve: resolveIncomingTeam)
+            call = CallSession(id: event.id, original: member ?? IncomingCaller.sip(event), incoming: true, phase: .incoming)
             lookupTask?.cancel()
-            guard !SIPConnectedLine.anonymous(event.number), !SIPConnectedLine.anonymous(event.displayName) else { return }
+            diagnostics.record("Eingehender Anruf")
+            guard member == nil, !SIPConnectedLine.anonymous(event.number),
+                  !SIPConnectedLine.anonymous(event.displayName) else { return }
             lookupTask = Task { [weak self] in
                 guard !Task.isCancelled, let self, call?.id == event.id, call?.connectedContact == nil,
                       let found = await resolveContact?(event.number), !Task.isCancelled,
-                      call?.id == event.id, call?.phase != .ending else { return }
+                      call?.id == event.id, call?.phase != .ending, call?.connectedContact == nil else { return }
                 let resolved = Contact(id: found.id, name: found.name, role: found.role, number: event.number)
                 call?.original = resolved
                 incomingCalls?.updateResolvedContact(resolved, sipID: event.id)
             }
-            diagnostics.record("Eingehender Anruf")
             return
         }
         guard call?.id == event.id else { return }

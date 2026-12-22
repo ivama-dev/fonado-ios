@@ -142,7 +142,6 @@ final class PhoneStore: ObservableObject {
         manager.resolveConnectedExtension = { [weak self] number in self?.resolveTeamContact(number) }
         manager.resolveContact = { [weak self] number in
             guard let self else { return nil }
-            if let match = self.resolveTeamContact(number) { return match }
             let directory = ContactsDirectory()
             await directory.refresh() // Uses existing permission only; never prompts during a call.
             guard !Task.isCancelled else { return nil }

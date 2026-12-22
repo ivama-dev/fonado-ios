@@ -230,6 +230,8 @@ final class CustomerAccount: ObservableObject {
     @Published private(set) var pictureThumbnail: String?
     @Published private(set) var cloudMemberships: [CloudMembership] = []
     let teamDirectory = TeamDirectory()
+    private var incomingNames: IncomingTeamNames?
+    private var sessionLockedAtLaunch = false
     let addressBook = LDAPAddressBook()
     private var addressBookResolvesIncoming = false
     private var addressBookFlagsRevision = UUID()
@@ -313,10 +315,16 @@ final class CustomerAccount: ObservableObject {
         updateTeamContext()
     }
     #endif
-    init() {
+    init() { restoreCredentials() }
+
+    // A background VoIP launch can read the SIP account before the customer
+    // session becomes accessible. Retry only this case on the next foreground entry.
+    private func restoreCredentials() {
         var q = keychain; q[kSecReturnData as String] = true
         var item: CFTypeRef?
-        if SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+        let status = SecItemCopyMatching(q as CFDictionary, &item)
+        sessionLockedAtLaunch = status == errSecInteractionNotAllowed
+        if status == errSecSuccess,
            let data = item as? Data {
             if let saved = try? JSONDecoder().decode(RememberedCustomerSession.self, from: data).validated(deviceID: deviceID) {
                 rememberedSession = saved; token = saved.token; email = saved.email
@@ -337,8 +345,50 @@ final class CustomerAccount: ObservableObject {
             accountDeletionReceipt = try? JSONDecoder().decode(CustomerAccountDeletionReceipt.self, from: data)
         }
     }
+    private var incomingScope: IncomingTeamNames.Scope? {
+        guard !accountDeletionPending, configuringTenantID == nil, let phone, phone.hasSavedPassword,
+              let scope = IncomingTeamNames.Scope(selection: cloudSelection, endpoint: phone.account.username, device: deviceID),
+              accountID.isEmpty || scope.owner == accountID else { return nil }
+        if let saved = rememberedSession {
+            guard saved.user_id == scope.owner, saved.device_id == deviceID,
+                  saved.device_expires_at > Int(Date().timeIntervalSince1970) else { return nil }
+        }
+        if phone.cloudPushActive && !scope.matches(phone.cloudPushBinding) { return nil }
+        if accountLoaded, historyMemberships != nil {
+            guard signedIn, activeCloudMembership?.id == scope.tenant else { return nil }
+        } else {
+            guard signedIn || sessionLockedAtLaunch, phone.cloudPushActive, scope.matches(phone.cloudPushBinding)
+            else { return nil }
+        }
+        return scope
+    }
+
+    private func incomingTeamContact(_ number: String) -> Contact? {
+        guard let scope = incomingScope else { return nil }
+        if let context = teamContext, context.accountID == scope.owner, context.tenantID == scope.tenant,
+           context.sessionID == teamSessionID, teamDirectory.context == context, let team = teamDirectory.snapshot {
+            return team.resolvedContact(number: number)
+        }
+        guard phone?.cloudPushActive == true else { return nil }
+        return incomingNames?.contact(number, scope: scope)
+    }
+
     func attach(phone: PhoneStore) {
         self.phone = phone
+        incomingNames = IncomingTeamNames()
+        if accountDeletionPending || (!signedIn && !sessionLockedAtLaunch) { incomingNames?.clear() }
+        phone.manager.resolveIncomingTeam = { [weak self] in self?.incomingTeamContact($0) }
+        teamDirectory.didLoadTeam = { [weak self] context, snapshot in
+            guard let self, self.teamContext == context, let scope = self.incomingScope,
+                  context.tenantID == scope.tenant, context.accountID == scope.owner,
+                  context.sessionID == self.teamSessionID else { return }
+            if let snapshot {
+                self.incomingNames?.replace(with: snapshot, scope: scope)
+                self.phone?.manager.refreshIncomingTeam()
+            } else {
+                self.incomingNames?.clear()
+            }
+        }
         presenceContactChanges = NotificationCenter.default.publisher(for:.CNContactStoreDidChange).sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -398,6 +448,8 @@ final class CustomerAccount: ObservableObject {
         guard result == errSecSuccess else { throw PhoneError.message("Anmeldung konnte nicht im Schlüsselbund gespeichert werden.") }
     }
     private func beginLogin(_ value: String) {
+        sessionLockedAtLaunch = false
+        incomingNames?.clear()
         phone?.cancelCloudRegistrationIntent()
         favoritesSync?.setContext(nil); phone?.clearFavoriteContext()
         loginGeneration = UUID(); renewalTask?.cancel(); renewalTask = nil
@@ -638,11 +690,19 @@ final class CustomerAccount: ObservableObject {
             pictureThumbnail = cloud.user?.id == accountID ? cloud.user?.picture?.thumbnail : nil
             cloudMemberships = cloud.tenants
             historyMemberships = Set(cloud.tenants.map(\.id))
+            if activeCloudMembership == nil { incomingNames?.clear() }
             updateTeamContext()
             updateAddressBookContext()
             await synchronizeCloud()
             updateTeamContext()
-            await refreshAvailability()
+            if let context = teamContext, context.tenantID == activeCloudMembership?.id,
+               !teamDirectory.isLoading, !teamDirectory.isSavingName,
+               teamDirectory.snapshot == nil || incomingScope.map({ incomingNames?.isFresh(for: $0) != true }) == true {
+                // Also load without an open Team tab, including a background wake.
+                await refreshTeam()
+            } else {
+                await refreshAvailability()
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -657,6 +717,11 @@ final class CustomerAccount: ObservableObject {
         #if DEBUG
         if teamPreviewSnapshot != nil { await refreshTeam(); return }
         #endif
+        if sessionLockedAtLaunch, !signedIn, token.isEmpty, !accountDeletionPending {
+            restoreCredentials()
+            if let owner = rememberedSession?.user_id { phone?.selectFavoriteOwner(owner) }
+            if !sessionLockedAtLaunch && !signedIn { incomingNames?.clear() }
+        }
         guard signedIn, !accountDeletionPending else { return }
         await perform { try await loadSummary() }
     }
@@ -1296,6 +1361,8 @@ final class CustomerAccount: ObservableObject {
         throw PhoneError.message("Die Einrichtung dauert noch etwas. Bitte erneut versuchen.")
     }
     private func clearSession() {
+        sessionLockedAtLaunch = false
+        incomingNames?.clear()
         phone?.cancelCloudRegistrationIntent()
         historySync?.setContext(nil)
         favoritesSync?.setContext(nil); phone?.clearFavoriteContext()
@@ -1377,6 +1444,7 @@ final class CustomerAccount: ObservableObject {
                 }
                 guard result == errSecSuccess else { throw PhoneError.message("Die Löschanfrage konnte nicht sicher gespeichert werden. Bitte das iPhone entsperren und erneut versuchen.") }
                 pendingAccountDeletion = attempt; accountDeletionPending = true
+                incomingNames?.clear()
                 clearAddressBook()
             }
             phone?.cancelCloudRegistrationIntent()

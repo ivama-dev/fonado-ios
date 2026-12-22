@@ -292,11 +292,14 @@ private final class LiveIncomingUI: NativeIncomingUI, ConversationManagerDelegat
     private func conversation(_ id: UUID) -> Conversation? {
         manager.conversations.first { $0.uuid == id }
     }
-    private func updateFor(_ contact: Contact?) -> Conversation.Update {
+    private func updateFor(_ contact: Contact?, incoming: Bool = true) -> Conversation.Update {
         let handle = Handle(type: contact == nil ? .generic : .phoneNumber,
                             value: contact?.number ?? "Unbekannter Anrufer",
                             displayName: contact?.name ?? "Unbekannter Anrufer")
-        return Conversation.Update(members: [handle], capabilities: [.pausing, .playingTones])
+        // The incoming participant is already calling. Keep its display name and
+        // dialable handle identical in the member list and the active remote party.
+        return Conversation.Update(members: [handle], activeRemoteMembers: incoming ? [handle] : nil,
+                                   capabilities: [.pausing, .playingTones])
     }
     func report(id: UUID, contact: Contact?, completion: @escaping (Bool) -> Void) {
         if let contact { contacts[id] = contact }
@@ -390,7 +393,7 @@ private final class LiveIncomingUI: NativeIncomingUI, ConversationManagerDelegat
         if outgoingIDs.contains(action.conversationUUID) {
             switch action {
             case let start as StartConversationAction:
-                manager.reportConversationEvent(.conversationUpdated(updateFor(contacts[start.conversationUUID])), for: conversation)
+                manager.reportConversationEvent(.conversationUpdated(updateFor(contacts[start.conversationUUID], incoming: false)), for: conversation)
                 manager.reportConversationEvent(.conversationStartedConnecting(Date()), for: conversation)
                 if onOutgoingStart(start.conversationUUID) {
                     start.fulfill(dateStarted: Date())

@@ -59,14 +59,104 @@ final class IncomingFixture {
     }
     func push() { coordinator.receivePush(payload) { [unowned self] in self.completedPush += 1 } }
     @discardableResult
-    func sip(_ state: SIPCallState, callID: String = "call-1", id: UUID? = nil) -> Bool {
-        coordinator.receiveSIP(SIPCallEvent(id: id ?? sipID, number: "500", displayName: "Test",
+    func sip(_ state: SIPCallState, callID: String = "call-1", id: UUID? = nil,
+             number: String = "500", displayName: String = "Test") -> Bool {
+        coordinator.receiveSIP(SIPCallEvent(id: id ?? sipID, number: number, displayName: displayName,
                                           state: state, signalingID: callID))
     }
 }
 
 @main
 struct IncomingCallChecks {
+    @MainActor
+    private static func checkIncomingTeam() {
+        let member = Contact(id: "team:tenant:test", name: "Mara Beispiel", role: "Team", number: "271")
+        let lookup: (String) -> Contact? = { $0 == member.number ? member : nil }
+        let cloudID = String(repeating: "c", count: 32)
+        do {
+            let f = IncomingFixture()
+            f.coordinator.resolveIncomingTeam = lookup
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) { f.completedPush += 1 }
+            precondition(f.completedPush == 1 && f.forwarded.isEmpty && f.reporter.reports == [f.uuid])
+            precondition(f.reporter.reportedContacts[0]?.name == member.name &&
+                         f.reporter.reportedContacts[0]?.number == member.number,
+                         "The first native report must show the team name and preserve the extension")
+            f.sip(.incoming, callID: cloudID, number: member.number, displayName: "")
+            precondition(f.coordinator.ringingCall?.contact?.name == member.name &&
+                         f.reporter.updatedContacts.allSatisfy { $0.name == member.name && $0.number == member.number },
+                         "A nameless INVITE must not replace the team name with the extension")
+            precondition(f.rings == [f.uuid] && f.reporter.reports == [f.uuid])
+        }
+        for beforeInvite in [true, false] {
+            let f = IncomingFixture()
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) {}
+            precondition(f.reporter.reportedContacts[0]?.name == member.number)
+            if !beforeInvite {
+                f.sip(.incoming, callID: cloudID, number: member.number, displayName: member.number)
+            }
+            f.coordinator.resolveIncomingTeam = lookup
+            f.coordinator.refreshIncomingTeam()
+            precondition(f.reporter.updated.last == f.uuid && f.reporter.updatedContacts.last?.name == member.name &&
+                         f.reporter.updatedContacts.last?.number == member.number,
+                         "A late team refresh must update the original native call before or after INVITE")
+            if beforeInvite {
+                f.sip(.incoming, callID: cloudID, number: member.number, displayName: "")
+            }
+            precondition(f.rings == [f.uuid] && f.reporter.reports == [f.uuid] &&
+                         f.coordinator.ringingCall?.contact?.name == member.name)
+        }
+        do {
+            let f = IncomingFixture()
+            f.reporter.automatic = false
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) {}
+            f.coordinator.resolveIncomingTeam = lookup
+            f.coordinator.refreshIncomingTeam()
+            f.reporter.completions.removeFirst()(true)
+            precondition(f.reporter.updated.last == f.uuid && f.reporter.updatedContacts.last?.name == member.name &&
+                         f.rings == [f.uuid], "Keep the team name if native reporting finishes later")
+        }
+        do {
+            let f = IncomingFixture()
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) {}
+            f.coordinator.remoteEnded(callID: cloudID)
+            f.sip(.incoming, callID: "another-call", number: "272", displayName: "")
+            f.coordinator.resolveIncomingTeam = lookup
+            f.coordinator.refreshIncomingTeam()
+            precondition(f.coordinator.ringingCall?.id == f.sipID &&
+                         f.coordinator.ringingCall?.contact?.number == "272" &&
+                         f.reporter.updatedContacts.allSatisfy { $0.name != member.name },
+                         "A refresh for an ended call must not label a different caller")
+        }
+        do {
+            let f = IncomingFixture()
+            f.coordinator.resolveIncomingTeam = lookup
+            f.sip(.incoming, number: member.number, displayName: "")
+            precondition(f.reporter.reports == [f.sipID] && f.reporter.reportedContacts[0]?.name == member.name &&
+                         f.reporter.reportedContacts[0]?.number == member.number,
+                         "SIP-only calls must also report the team name immediately")
+        }
+        do {
+            let f = IncomingFixture()
+            f.coordinator.resolveIncomingTeam = lookup
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) {}
+            f.coordinator.resolveIncomingTeam = { _ in preconditionFailure("Never resolve a withheld caller") }
+            f.sip(.incoming, callID: cloudID, number: "Anonym", displayName: "Anonym")
+            f.coordinator.refreshIncomingTeam()
+            precondition(f.coordinator.ringingCall?.contact?.name == "Anonym" &&
+                         f.reporter.updatedContacts.last?.number == "Anonym",
+                         "SIP privacy supersedes the earlier push identity")
+        }
+        do {
+            let f = IncomingFixture()
+            f.coordinator.authorizePush = { _ in false }
+            f.coordinator.resolveIncomingTeam = { _ in preconditionFailure("Never resolve a foreign push") }
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) {}
+            f.coordinator.refreshIncomingTeam()
+            precondition(f.reporter.reportedContacts == [nil] && f.reporter.updatedContacts.isEmpty && f.rings.isEmpty)
+        }
+        print("PASS: initial and delayed incoming team names, SIP-only calls, call changes, privacy and push authorization")
+    }
+
     @MainActor
     private static func checkRingingActions() {
         do {
@@ -137,6 +227,7 @@ struct IncomingCallChecks {
 
     @MainActor
     static func main() {
+        checkIncomingTeam()
         checkRingingActions()
         do {
             let f = IncomingFixture()
