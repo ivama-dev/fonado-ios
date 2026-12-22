@@ -775,7 +775,7 @@ struct AvailabilityView: View {
                         } label: { Label("Profil anlegen",systemImage:"plus.circle.fill") }
                         .buttonStyle(.borderedProminent).tint(TeamStyle.accent)
                         .disabled(snapshot.settings.profiles.count >= 20)
-                        DisclosureGroup("Status, Arbeitszeiten und Rufteams") {
+                        DisclosureGroup("Status und Arbeitszeiten") {
                             advanced(snapshot).padding(.top,12)
                         }
                         .font(FonadoStyle.font(.subheadline))
@@ -829,7 +829,7 @@ struct AvailabilityView: View {
     @ViewBuilder private func advanced(_ snapshot:AvailabilitySnapshot)->some View {
         VStack(alignment:.leading,spacing:16) {
             if !snapshot.company.routingEnabled {
-                Text("Status, Zeitpläne und Rufteams sind vorbereitet und benötigen die Freigabe eurer Administration. Deine Anrufprofile funktionieren unabhängig davon.")
+                Text("Status und Zeitpläne benötigen die Freigabe eurer Administration. Deine Anrufprofile funktionieren unabhängig davon.")
                     .font(FonadoStyle.font(.caption)).foregroundStyle(.secondary)
             }
             GroupBox("Mein Status") {
@@ -851,6 +851,7 @@ struct AvailabilityView: View {
             if let schedule = snapshot.schedules.first(where: { $0.id == snapshot.settings.scheduleID }) {
                 Label(schedule.name + " · " + schedule.definition.timezone,systemImage:"calendar")
             }
+            #if os(macOS)
             ForEach(snapshot.callTeams) { team in
                 if let member = team.members.first(where:{ $0.targetType == "user" && $0.targetID == snapshot.selfUserID }) {
                     GroupBox(team.name) {
@@ -865,6 +866,9 @@ struct AvailabilityView: View {
                 }
             }
             Link("Zeitpläne und Rufteams im Kundenbereich",destination:URL(string:"https://app.fonado.ai/kunden/?tenant_id="+snapshot.tenantID+"&section=availability")!)
+            #else
+            Link("Zeitpläne im Kundenbereich",destination:URL(string:"https://app.fonado.ai/kunden/?tenant_id="+snapshot.tenantID+"&section=availability")!)
+            #endif
         }.onAppear { if let presence = snapshot.settings.presence { state=presence.state; description=presence.description } }
     }
 }

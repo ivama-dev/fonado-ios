@@ -244,6 +244,7 @@ final class CustomerAccount: ObservableObject {
     @Published private(set) var availability: AvailabilitySnapshot?
     @Published private(set) var availabilityMessage = ""
     @Published private(set) var availabilitySaving = false
+    private var availabilityReadID = UUID()
     @Published private(set) var teamPresence: TeamPresenceSnapshot?
     @Published private(set) var presenceContactNames: [String:String] = [:]
     private var presenceForeground = false
@@ -555,6 +556,16 @@ final class CustomerAccount: ObservableObject {
     }
     private struct Failure: Decodable { let error: String; let code: String? }
     private enum ProvisioningError: Error { case deviceLimitReached }
+    enum CallTeamWriteError: LocalizedError {
+        case accessChanged, conflict
+
+        var errorDescription: String? {
+            switch self {
+            case .accessChanged: return "Die Berechtigung für dieses Rufteam hat sich geändert. Es wurde nichts gespeichert."
+            case .conflict: return "Das Rufteam wurde inzwischen geändert. Bitte prüfe die aktuelle Besetzung und wähle erneut."
+            }
+        }
+    }
     private func request<T: Decodable>(_ path: String, body: [String: String]? = nil) async throws -> T {
         try await requestData(path, bodyData: body.map { try JSONEncoder().encode($0) })
     }
@@ -627,6 +638,10 @@ final class CustomerAccount: ObservableObject {
             }
             let text = failure?.error ?? "Kontodienst vorübergehend nicht erreichbar."
             if cloud && path == "favorites" && http.statusCode == 409 { throw FavoriteError.serverConflict }
+            if cloud && (path == "availability/staffing" || path == "availability/pause") {
+                if http.statusCode == 403 { throw CallTeamWriteError.accessChanged }
+                if http.statusCode == 409 { throw CallTeamWriteError.conflict }
+            }
             if cloud && path == "addressbook/lookup" && http.statusCode == 429 {
                 throw LDAPAddressBookError.rateLimited
             }
@@ -1262,16 +1277,19 @@ final class CustomerAccount: ObservableObject {
 
     func refreshAvailability() async {
         guard let context = teamContext else { availability = nil; return }
+        // Never let an earlier background poll overwrite a post-save refresh.
+        let readID = UUID()
+        availabilityReadID = readID
         do {
             let result: AvailabilitySnapshot = try await requestData("availability/read",
                 bodyData: JSONEncoder().encode(["tenant_id":context.tenantID]), cloud:true)
-            guard teamContext == context else { return }
+            guard teamContext == context, readID == availabilityReadID else { return }
             guard result.schemaVersion == 1, result.tenantID == context.tenantID,
                   result.userID == context.accountID, result.selfUserID == context.accountID, result.profilesValid else { throw TeamDirectoryError.invalidResponse }
             availability = result; availabilityMessage = ""
             applyPhoneAvailability(result)
         } catch {
-            guard teamContext == context else { return }
+            guard teamContext == context, readID == availabilityReadID else { return }
             availabilityMessage = error.localizedDescription
         }
     }
@@ -1315,8 +1333,35 @@ final class CustomerAccount: ObservableObject {
         }
     }
 
+    func saveCallTeamStaffing(_ draft: CallTeamDraft, confirmEmpty: Bool) async throws -> CallTeamSaveResult {
+        guard let context = teamContext, context == draft.context else { throw CancellationError() }
+        guard !availabilitySaving, draft.hasChanges, let current = availability,
+              current.tenantID == context.tenantID, current.selfUserID == context.accountID,
+              let team = current.callTeams.first(where: { $0.id == draft.teamID }),
+              draft.isCurrent(for: team, context: context) else {
+            throw CallTeamWriteError.conflict
+        }
+        availabilitySaving = true
+        availabilityReadID = UUID()
+        defer { availabilitySaving = false }
+        do {
+            let body = try JSONEncoder().encode(draft.request(confirmEmpty: confirmEmpty))
+            let result: CallTeamSaveResult = try await requestData("availability/staffing", bodyData: body, cloud: true)
+            guard teamContext == context else { throw CancellationError() }
+            if result == .saved { await refreshAvailability() }
+            guard teamContext == context else { throw CancellationError() }
+            return result
+        } catch let error as CallTeamWriteError {
+            guard teamContext == context else { throw CancellationError() }
+            if case .accessChanged = error { availability = nil }
+            await refreshAvailability()
+            throw error
+        }
+    }
+
     func pauseCallTeam(_ team: AvailabilitySnapshot.CallTeam, until: Date?) async {
         guard let context = teamContext, let current = availability, !availabilitySaving,
+              team.enabled != false, team.allowSelfPause,
               let member = team.members.first(where: { $0.targetType == "user" && $0.targetID == current.selfUserID }) else { return }
         availabilitySaving = true
         defer { availabilitySaving = false }
@@ -1329,6 +1374,10 @@ final class CustomerAccount: ObservableObject {
             await refreshAvailability()
         } catch {
             guard teamContext == context else { return }
+            if error is CallTeamWriteError {
+                await refreshAvailability()
+                guard teamContext == context else { return }
+            }
             availabilityMessage = error.localizedDescription
         }
     }

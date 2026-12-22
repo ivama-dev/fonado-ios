@@ -253,7 +253,7 @@ struct RootView: View {
                             Button { phone.sheetOpened("settings"); settings = true } label: {
                                 Label("Einstellungen", systemImage: "gearshape")
                             }
-                            .accessibilityHint("Konto, Anrufprofile und weitere Einstellungen öffnen")
+                            .accessibilityHint("Konto, Anrufprofile, Rufteams und weitere Einstellungen öffnen")
                         }
                     }
                 }
@@ -1150,13 +1150,14 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fonado.startTab") private var startTab = HomeTab.favorites.rawValue
     @State private var showAvailability = false
+    @State private var accountPath = NavigationPath()
 
     private var displayedMembership: CloudMembership? {
         customer.activeCloudMembership ?? (customer.cloudMemberships.count == 1 ? customer.cloudMemberships.first : nil)
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $accountPath) {
             Form {
                 Section {
                     NavigationLink { CustomerAccountView() } label: {
@@ -1185,11 +1186,17 @@ struct SettingsView: View {
                     }
                     if customer.teamContext != nil {
                         Button { showAvailability = true } label: {
-                            Label("Anrufprofile & Rufteams", systemImage: "person.2")
+                            Label("Anrufprofile", systemImage: "rectangle.stack")
                                 .foregroundStyle(FonadoStyle.accent)
                         }
                     } else {
                         Toggle(isOn: $phone.doNotDisturb) { Label("Nicht stören", systemImage: "moon") }
+                    }
+                    if customer.teamContext != nil || customer.cloudMemberships.count > 1 {
+                        NavigationLink(value: CallTeamsView.Route.list) {
+                            Label("Rufteams", systemImage: "person.2")
+                                .foregroundStyle(FonadoStyle.accent)
+                        }
                     }
                     NavigationLink { CallForwardingView() } label: {
                         Label("Anrufumleitung", systemImage: "arrowshape.turn.up.right")
@@ -1229,7 +1236,10 @@ struct SettingsView: View {
             .listSectionSpacing(16)
             .contentMargins(.top, 8, for: .scrollContent)
             .scrollContentBackground(.hidden).background(FonadoStyle.background)
-            .navigationTitle("Einstellungen").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Konto").navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: CallTeamsView.Route.self) { route in
+                CallTeamsView.destination(route) { accountPath = NavigationPath() }
+            }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
         .sheet(isPresented: $showAvailability) { AvailabilityView() }

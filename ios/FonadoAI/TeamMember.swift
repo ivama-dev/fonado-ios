@@ -330,16 +330,28 @@ struct AvailabilitySnapshot: Decodable, Sendable {
         let id, name, `extension`: String
         let allowSelfPause: Bool
         let members: [Member]
-        enum CodingKeys: String, CodingKey { case id, name, `extension`, members; case allowSelfPause = "allow_self_pause" }
+        // A server without the staffing extension still supports personal pauses.
+        let revision: Int?
+        let enabled, canEditStaffing: Bool?
+        let strategy, fallbackLabel, staffingNote: String?
+        enum CodingKeys: String, CodingKey {
+            case id, name, `extension`, members, revision, enabled, strategy
+            case allowSelfPause = "allow_self_pause", canEditStaffing = "can_edit_staffing", fallbackLabel = "fallback_label"
+            case staffingNote = "staffing_note"
+        }
     }
     struct Member: Decodable, Sendable {
         let targetType, targetID: String
         let revision: Int
         let temporaryPauseUntil: Double?
         let effective: Effective
+        let displayName, reasonIfAssigned: String?
+        let enabled, assigned, canAssign, eligibleIfAssigned: Bool?
         enum CodingKeys: String, CodingKey {
-            case revision, effective
+            case revision, effective, enabled, assigned
             case targetType = "target_type", targetID = "target_id", temporaryPauseUntil = "temporary_pause_until"
+            case displayName = "display_name", canAssign = "can_assign"
+            case eligibleIfAssigned = "eligible_if_assigned", reasonIfAssigned = "reason_if_assigned"
         }
     }
     struct Schedule: Decodable, Identifiable, Sendable {

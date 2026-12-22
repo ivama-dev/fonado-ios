@@ -2,6 +2,16 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Entwicklungsstand · Rufteams
+
+Unter **Konto → Telefonie** haben **Anrufprofile** und **Rufteams** getrennte Einträge. Die Anrufprofile bestimmen weiterhin, auf welchen eigenen Geräten Anrufe klingeln. Unter **Rufteams** sehen Mitglieder ihre Teilnahme und können sie für eine Stunde pausieren oder eine Pause beenden, sofern das Rufteam dies erlaubt.
+
+Firmenadmins vergeben im Kundenbereich unter **Rufteam bearbeiten → Klingelziele → Besetzung ändern** die Berechtigung für einzelne Rufteams. Berechtigte können die Besetzung auch ohne eigene Teilnahme ändern. Im gewünschten Rufteam die Personen ein- oder ausschalten, die Vorschau prüfen und einmal auf **Besetzung speichern** tippen. Die Schalter zeigen die Einteilung. Ob jemand gerade Anrufe erhalten kann, steht unter dem Namen.
+
+Wäre kein Ziel erreichbar, fragt die App vor dem Speichern nach und nennt das Ausweichziel. Wenn eine weitere Person die Besetzung inzwischen geändert hat, lädt die App den aktuellen Stand. Die bisherige eigene Pause funktioniert auch mit älteren Servern, die das neue Recht noch nicht anbieten.
+
+Dieser Entwicklungszweig erweitert Build 22. Die gemeinsame Besetzungsverwaltung benötigt die passende Servererweiterung.
+
 ## Version 0.2.14 (22) · Täglicher Kontaktabgleich im Hintergrund
 
 [Buildanleitung und Quellverweise für 0.2.14 (22)](Quellcode-0.2.14-22.md)

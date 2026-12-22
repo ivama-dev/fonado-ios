@@ -69,6 +69,7 @@ swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift FonadoAI/TeamMember.swift Checks/DeviceProfileChecks.swift \
   -o "$CHECK_BUILD_DIR/DeviceProfileChecks"
 "$CHECK_BUILD_DIR/DeviceProfileChecks"
+python3 Checks/call-team-staffing-checks.py
 python3 Checks/siri-vocabulary-checks.py
 swiftc -parse-as-library -module-cache-path "$CHECK_BUILD_DIR/module-cache" \
   FonadoAI/CallSession.swift FonadoAI/TeamMember.swift FonadoAI/DeviceContact.swift Checks/TeamPresenceChecks.swift \
