@@ -455,6 +455,11 @@ final class CustomerAccount: ObservableObject {
                 }
             }
         }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        // A scheduled cold launch reads only the selected directory sources.
+        // The regular account refresh (including provisioning) runs on activation.
+        if odooContacts.backgroundScope != nil && UIApplication.shared.applicationState == .background { return }
+        #endif
         if signedIn { Task { await refresh() } }
     }
     private func pushTokenChanged(_ value: Data?) {
@@ -553,7 +558,7 @@ final class CustomerAccount: ObservableObject {
     private func request<T: Decodable>(_ path: String, body: [String: String]? = nil) async throws -> T {
         try await requestData(path, bodyData: body.map { try JSONEncoder().encode($0) })
     }
-    private func requestData<T: Decodable>(_ path: String, bodyData: Data? = nil, cloud: Bool = false, retry: Bool = true, passive: Bool = false) async throws -> T {
+    private func requestData<T: Decodable>(_ path: String, bodyData: Data? = nil, cloud: Bool = false, retry: Bool = true, passive: Bool = false, dailyContacts: Bool = false) async throws -> T {
         let base = cloud ? URL(string: "https://api.fonado.ai/v1/cloud/")! : endpoint
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -568,6 +573,18 @@ final class CustomerAccount: ObservableObject {
         // A delayed reply from an old login must neither overwrite nor sign out a new login.
         guard loginGeneration == generation else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw PhoneError.message("Keine Antwort vom Kontodienst.") }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if dailyContacts {
+            try Task.checkCancellation()
+            guard cloud, !sentToken.isEmpty, sentToken == token else { throw CancellationError() }
+            // Renewal is handled once, before the job. A background read must
+            // not sign the customer out, open a browser, or change SIP settings.
+            if http.statusCode == 409, path == "addressbook/odoo-export" { throw OdooExportError.changed }
+            if http.statusCode == 403 || http.statusCode == 404 ||
+                (http.statusCode == 401 && rememberedSession == nil) { throw OdooExportError.denied }
+            guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        }
+        #endif
         guard (200..<300).contains(http.statusCode) else {
             // A speculative caller lookup must never refresh, revoke or switch the login.
             guard !passive else { throw CancellationError() }
@@ -1642,6 +1659,94 @@ final class CustomerAccount: ObservableObject {
         UserDefaults.standard.removeObject(forKey: deletionReceiptKey)
     }
 }
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+extension CustomerAccount {
+    /// Also works before the first scene. A stored opt-in never substitutes for
+    /// a live membership check, and the Contacts extension receives no credentials.
+    func refreshContactsInBackground() async -> Bool {
+        guard #available(iOS 18, *), !Task.isCancelled, !presenceForeground,
+              !busy, !accountDeletionPending, !odooContacts.working,
+              let expected = odooContacts.backgroundScope, let phone, !phone.busy else { return false }
+        if sessionLockedAtLaunch && !signedIn && token.isEmpty {
+            guard UIApplication.shared.isProtectedDataAvailable else { return false }
+            restoreCredentials()
+        }
+        guard !sessionLockedAtLaunch, !accountDeletionPending, configuringTenantID == nil else { return false }
+        guard signedIn, !token.isEmpty, accountID.isEmpty || accountID == expected.account,
+              let line = cloudSelection, line["account_id"] == expected.account,
+              line["tenant_id"] == expected.tenant else {
+            _ = await odooContacts.revokeAndWait()
+            return false
+        }
+        let sessionID = loginGeneration, teamID = teamSessionID, device = deviceID
+        func check() throws {
+            try Task.checkCancellation()
+            guard !presenceForeground, !phone.busy, !busy, !accountDeletionPending,
+                  signedIn, !token.isEmpty, loginGeneration == sessionID, teamSessionID == teamID,
+                  deviceID == device, self.phone === phone, phone.hasSavedPassword,
+                  line["endpoint_id"] == phone.account.username, cloudSelection == line,
+                  configuringTenantID == nil, accountID.isEmpty || accountID == expected.account,
+                  odooContacts.backgroundScope == expected else { throw CancellationError() }
+        }
+        do {
+            try check()
+            let now = Int(Date().timeIntervalSince1970)
+            if let saved = rememberedSession {
+                guard saved.user_id == expected.account, saved.device_id == device,
+                      saved.device_expires_at > now else { throw OdooExportError.denied }
+                if saved.expires_at <= now + 90 || saved.pending_request_id != nil {
+                    // This session is protected by WhenUnlockedThisDeviceOnly.
+                    // No copy of the account token is placed in the app group.
+                    guard UIApplication.shared.isProtectedDataAvailable else { return false }
+                    try await renewDevice()
+                    try check()
+                }
+            }
+            let access = token
+            let cloud: CloudSummary = try await requestData("me", cloud: true, dailyContacts: true)
+            try check()
+            guard access == token else { throw CancellationError() }
+            let companies = cloud.tenants.filter { $0.id == expected.tenant }
+            guard cloud.user?.id == expected.account, companies.count == 1, let company = companies.first,
+                  !company.trial.expired, let number = company.number, !number.isEmpty,
+                  line["extension"] == number, let flags = company.addressbook,
+                  flags.enabled, flags.configured, flags.resolve_incoming == true,
+                  flags.odoo_contact_provider == true else { throw OdooExportError.denied }
+
+            let teamContext = TeamContext(tenantID: expected.tenant, accountID: expected.account, sessionID: teamID)
+            return await odooContacts.refreshInBackground(scope: expected, team: {
+                try check()
+                guard self.token == access else { throw CancellationError() }
+                let result: TeamSnapshot = try await self.requestData("team/read",
+                    bodyData: JSONEncoder().encode(["tenant_id": expected.tenant]),
+                    cloud: true, dailyContacts: true)
+                try check()
+                guard self.token == access else { throw CancellationError() }
+                guard let team = try? result.validated(for: teamContext) else { throw OdooExportError.denied }
+                return OdooProviderContact.teamCards(team.members.map { ($0.id, $0.name, $0.number) },
+                    selfID: expected.account, company: team.tenantName)
+            }, load: { page in
+                try check()
+                guard self.token == access, page.tenant_id == expected.tenant else { throw CancellationError() }
+                let result: OdooDirectoryDownload.Page = try await self.requestData("addressbook/odoo-export",
+                    bodyData: JSONEncoder().encode(page), cloud: true, dailyContacts: true)
+                try check()
+                guard self.token == access else { throw CancellationError() }
+                return result
+            })
+        } catch OdooExportError.denied {
+            if !Task.isCancelled, loginGeneration == sessionID, odooContacts.backgroundScope == expected {
+                _ = await odooContacts.revokeAndWait()
+            }
+            return false
+        } catch {
+            // Offline, locked or interrupted. Keep the last complete generation.
+            return false
+        }
+    }
+}
+#endif
 
 #if os(iOS)
 struct CustomerEntryView: View {

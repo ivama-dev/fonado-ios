@@ -104,6 +104,9 @@ enum ContactProviderError: Error { case domainNotRegistered, deniedByUser, canno
     func bind(_ controller: OdooContactsController) {
         controller.bind(scope, company: "Synthetic " + scope.tenant, team: team, load: fetch)
     }
+    func background(_ controller: OdooContactsController) async -> Bool {
+        await controller.refreshInBackground(scope: scope, team: team, load: fetch)
+    }
 }
 '''
 
@@ -122,6 +125,7 @@ struct ControllerChecks {
     static func empty(_ c: Controller) throws {
         let snapshot = try OdooContactStore.read()
         precondition(snapshot == nil && !c.enabled && c.count == nil && c.lastSync == nil)
+        precondition(c.backgroundScope == nil && c.lastFullSync == nil)
         precondition(!c.cleanupPending && !Manager.active)
     }
     static func sync(_ c: Controller) async throws {
@@ -372,6 +376,155 @@ struct ControllerChecks {
         precondition(!Manager.events.contains("enable") && !Manager.events.contains("signal-1"))
         precondition(MemoryDefaults.shared.values.isEmpty)
         print("PASS: logout cancels delayed team activation without publishing or prompting")
+        try await daily()
+    }
+
+    static func daily() async throws {
+        let fg = Source(.init(tenant: "daily", account: "user"))
+        let bg = Source(fg.scope)
+        let first = Controller()
+        Manager.events = []
+        let absent = await bg.background(first)
+        precondition(!absent && bg.teamCalls == 0 && bg.offsets.isEmpty && Manager.events.isEmpty)
+        var notices = 0
+        first.onDailyScheduleChanged = { notices += 1 }
+        fg.bind(first)
+        try await change(first, .team, true)
+        precondition(first.lastFullSync != nil && first.backgroundScope == fg.scope && notices == 1)
+        Manager.events = []
+        let teamOnly = await bg.background(first)
+        precondition(teamOnly && bg.teamCalls == 1 && bg.offsets.isEmpty && Manager.events == ["signal-2"])
+        try await change(first, .odoo, true)
+        precondition(first.lastFullSync == nil && first.lastSync != nil && notices == 3)
+        precondition(fg.offsets == [0, 1] && bg.offsets.isEmpty)
+        try await sync(first)
+        let initialFull = first.lastFullSync!
+        first.refreshTeamIfEnabled()
+        try await wait { !first.working }
+        precondition(first.lastFullSync == initialFull && notices == 5)
+        print("PASS: no background activation, team-only opt-in, selection and partial refresh preserve full-sync semantics")
+
+        let cold = Controller()
+        precondition(cold.company == nil && cold.backgroundScope == fg.scope && cold.lastFullSync == initialFull)
+        let foreign = Source(.init(tenant: "other", account: fg.scope.account))
+        let otherUser = Source(.init(tenant: fg.scope.tenant, account: "other"))
+        let wrongTenant = await foreign.background(cold)
+        let wrongUser = await otherUser.background(cold)
+        precondition(!wrongTenant && !wrongUser && foreign.teamCalls == 0 && otherUser.teamCalls == 0)
+        precondition(foreign.offsets.isEmpty && otherUser.offsets.isEmpty && cold.backgroundScope == fg.scope)
+        Manager.events = []
+        bg.revision = "b"
+        bg.names["525"] = "Mara Update"
+        let completed = await bg.background(cold)
+        let updated = try OdooContactStore.read()!
+        precondition(completed && cold.company == nil && Manager.events == ["signal-4"])
+        precondition(bg.teamCalls == 2 && bg.offsets == [0, 1] && cold.lastFullSync! > initialFull)
+        precondition(updated.contacts.first?.name == "Mara Update" && updated.contacts.last?.name == "Test b 1")
+        precondition(cold.includesTeamNumber("525", name: "Mara Update", scope: fg.scope))
+        print("PASS: saved scope survives cold launch, rejects wrong tenant and account, refreshes both sources without bind or enable")
+
+        let original = try OdooContactStore.sharedFile().data()
+        let previous = cold.lastFullSync
+        Manager.events = []
+        bg.revision = "c"
+        bg.names["525"] = "Mara New"
+        bg.interrupt = true
+        let offline = await bg.background(cold)
+        let intact = try OdooContactStore.sharedFile().data()
+        precondition(!offline && original == intact && cold.lastFullSync == previous && cold.error != nil)
+        precondition(cold.backgroundScope == fg.scope && Manager.events.isEmpty)
+        fg.offsets = []
+        fg.bind(cold)
+        try await wait { !cold.working }
+        precondition(fg.offsets == [0, 1] && cold.lastFullSync! > previous! && cold.error == nil)
+        print("PASS: offline second page publishes no team subset, foreground retries immediately with its own loaders")
+
+        bg.interrupt = false
+        let interrupted = Gate()
+        bg.pageGate = interrupted
+        let baseline = try OdooContactStore.sharedFile().data()
+        let beforeExpiry = cold.lastFullSync
+        Manager.events = []
+        let pending = Task { await bg.background(cold) }
+        try await wait { interrupted.waiting }
+        let duplicate = await bg.background(cold)
+        fg.offsets = []
+        cold.synchronize()
+        cold.set(.team, enabled: false)
+        pending.cancel()
+        interrupted.release()
+        let expired = await pending.value
+        bg.pageGate = nil
+        let preserved = try OdooContactStore.sharedFile().data()
+        precondition(!expired && !duplicate && fg.offsets.isEmpty && baseline == preserved)
+        precondition(!cold.working && cold.lastFullSync == beforeExpiry && cold.error == nil && Manager.events.isEmpty)
+        precondition(cold.backgroundScope == fg.scope && cold.teamEnabled && cold.odooEnabled)
+        print("PASS: expiration cancels the queued download, keeps consent and data, concurrent operations cannot race")
+
+        let pausedSignal = Gate()
+        Manager.signaling = pausedSignal
+        let publishing = Task { await bg.background(cold) }
+        try await wait { pausedSignal.waiting }
+        publishing.cancel()
+        pausedSignal.release()
+        let unconfirmed = await publishing.value
+        Manager.signaling = nil
+        precondition(!unconfirmed && cold.lastFullSync == beforeExpiry && cold.backgroundScope == fg.scope)
+        let retry = Controller()
+        precondition(!retry.cleanupPending && retry.backgroundScope == fg.scope)
+        precondition(!retry.includesTeamNumber("525", name: "Mara New", scope: fg.scope))
+        precondition(!retry.includesTeamNumber("525", name: "Mara Beispiel", scope: fg.scope))
+        let written = try OdooContactStore.sharedFile().data()
+        Manager.events = []
+        let signaled = await bg.background(retry)
+        let confirmed = try OdooContactStore.sharedFile().data()
+        precondition(signaled && written == confirmed && Manager.events == ["signal-4"])
+        precondition(retry.includesTeamNumber("525", name: "Mara New", scope: fg.scope))
+        print("PASS: termination during iOS signaling retains the complete generation and re-signals it on cold launch")
+
+        fg.bind(retry)
+        try await wait { !retry.working }
+        var schedules = [OdooProviderScope?]()
+        retry.onDailyScheduleChanged = { [weak retry] in schedules.append(retry?.backgroundScope) }
+        try await change(retry, .team, false)
+        precondition(retry.lastFullSync == nil && retry.odooEnabled && !retry.teamEnabled)
+        bg.offsets = []
+        let oldTeamCalls = bg.teamCalls
+        let odooOnly = await bg.background(retry)
+        precondition(odooOnly && bg.teamCalls == oldTeamCalls && bg.offsets == [0, 1] && retry.lastFullSync != nil)
+        let logout = Gate()
+        bg.pageGate = logout
+        Manager.events = []
+        let late = Task { await bg.background(retry) }
+        try await wait { logout.waiting }
+        retry.revoke()
+        let immediatelyRemoved = try OdooContactStore.read()
+        precondition(immediatelyRemoved == nil && retry.backgroundScope == nil && retry.lastFullSync == nil)
+        precondition(schedules == [fg.scope, fg.scope, nil])
+        logout.release()
+        let stale = await late.value
+        bg.pageGate = nil
+        try await wait { !retry.working }
+        try empty(retry)
+        precondition(!stale && Manager.events == ["reset", "disable"])
+        print("PASS: Odoo-only selection, scheduling notifications, logout removes storage before delayed page resumes")
+
+        fg.bind(retry)
+        try await change(retry, .team, true)
+        Manager.events = []
+        bg.teamDenied = true
+        let denied = await bg.background(retry)
+        try empty(retry)
+        precondition(!denied && Manager.events == ["reset", "disable"])
+        try await change(retry, .odoo, true)
+        bg.offsets = []
+        Manager.events = []
+        Manager.active = false
+        let disabled = await bg.background(retry)
+        try empty(retry)
+        precondition(!disabled && bg.offsets.isEmpty && Manager.events == ["reset"])
+        precondition(MemoryDefaults.shared.values.isEmpty)
+        print("PASS: server denial and disabled system provider stop scheduling, never prompt and clear snapshots")
     }
 }
 '''

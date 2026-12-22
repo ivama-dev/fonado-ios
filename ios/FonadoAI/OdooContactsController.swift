@@ -82,7 +82,11 @@ final class OdooContactsController: ObservableObject {
         let scope: Scope
         let team, odoo: Bool
         let published: Set<Data>
+        // Older versions only recorded the last check of *any* source.
+        // Never count that as a complete refresh of this selection.
+        let fullSync: Date?
     }
+    var onDailyScheduleChanged: (() -> Void)?
     @Published private(set) var company: String?
     @Published private(set) var teamEnabled = false
     @Published private(set) var odooEnabled = false
@@ -97,13 +101,14 @@ final class OdooContactsController: ObservableObject {
     private var scope: Scope?
     private var load: Loader?
     private var loadTeam: TeamLoader?
-    private var task: Task<Void, Never>?
+    private var task: Task<Bool, Never>?
     private var operation = UUID()
     private var attemptedAt: Date?
     private let defaults = UserDefaults.standard
     private let legacyKey = "fonado.odoo.provider.enabled.v1"
     private let bindingKey = "fonado.contacts.provider.sources.v2"
     private let pendingKey = "fonado.odoo.provider.cleanup.v1"
+    private let signalKey = "fonado.contacts.provider.needsSignal.v1"
     private let lastSyncKey = "fonado.odoo.provider.lastSync.v1"
 
     private var hasBinding: Bool {
@@ -119,9 +124,24 @@ final class OdooContactsController: ObservableObject {
         // Build 20 granted only Odoo. It never implies consent to publish the team.
         guard let data = defaults.data(forKey: legacyKey),
               let previous = try? JSONDecoder().decode(Scope.self, from: data) else { return nil }
-        return BindingRecord(scope: previous, team: false, odoo: true, published: [])
+        return BindingRecord(scope: previous, team: false, odoo: true, published: [], fullSync: nil)
     }
     private var saved: Scope? { binding?.scope }
+
+    // The scheduler can run before a scene has bound its authenticated loaders.
+    // A pending removal must never be treated as permission to download again.
+    var backgroundScope: Scope? {
+        guard #available(iOS 18, *), !cleanupPending, !defaults.bool(forKey: pendingKey),
+              let saved, scope == nil || scope == saved,
+              !saved.tenant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !saved.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return saved
+    }
+
+    var lastFullSync: Date? {
+        guard backgroundScope != nil else { return nil }
+        return binding?.fullSync
+    }
 
     // PushKit can arrive before the first scene. Keep only compact fingerprints
     // of acknowledged names in the consent record, never names or dial strings.
@@ -130,8 +150,8 @@ final class OdooContactsController: ObservableObject {
     }
 
     func includesTeamNumber(_ number: String, name: String, scope expected: Scope) -> Bool {
-        guard #available(iOS 18, *), !cleanupPending, !defaults.bool(forKey: pendingKey),
-              scope == nil || scope == expected, let binding, binding.scope == expected, binding.team,
+        guard #available(iOS 18, *), !defaults.bool(forKey: signalKey), backgroundScope == expected,
+              let binding, binding.scope == expected, binding.team,
               binding.published.contains(Self.fingerprint(number, name)) else { return false }
         return (try? ContactProviderManager().isEnabled) == true
     }
@@ -179,17 +199,19 @@ final class OdooContactsController: ObservableObject {
         load = nil
         loadTeam = nil
         if working || enabled || hasBinding || cleanupPending { deactivate() }
+        else { onDailyScheduleChanged?() }
     }
 
     // Only explicit sign-out waits. Session expiry can run inside the download itself.
     func revokeAndWait() async -> Bool {
         revoke()
-        await task?.value
+        _ = await task?.value
         return !cleanupPending
     }
 
     // Serialize system operations, including a sign-out while enable() awaits iOS.
-    private func enqueue(_ work: @escaping @MainActor (UUID) async -> Void) {
+    @discardableResult
+    private func enqueue(_ work: @escaping @MainActor (UUID) async -> Bool) -> Task<Bool, Never> {
         let pending = task
         pending?.cancel()
         let id = UUID()
@@ -197,16 +219,19 @@ final class OdooContactsController: ObservableObject {
         working = true
         error = nil
         progress = nil
-        task = Task { @MainActor [weak self] in
-            await pending?.value
-            guard let self, self.operation == id else { return }
-            await work(id)
+        let queued = Task { @MainActor [weak self] in
+            _ = await pending?.value
+            guard let self, self.operation == id else { return false }
+            let completed = await work(id)
             if self.operation == id {
                 self.working = false
                 self.progress = nil
                 self.task = nil
             }
+            return completed
         }
+        task = queued
+        return queued
     }
 
     func deactivate() {
@@ -216,6 +241,7 @@ final class OdooContactsController: ObservableObject {
         defaults.removeObject(forKey: legacyKey)
         defaults.removeObject(forKey: bindingKey)
         defaults.removeObject(forKey: lastSyncKey)
+        defaults.removeObject(forKey: signalKey)
         cleanupPending = true
         teamEnabled = false
         odooEnabled = false
@@ -224,8 +250,9 @@ final class OdooContactsController: ObservableObject {
         attemptedAt = nil
         // Revoke the data source immediately. An older download can no longer publish.
         try? OdooContactStore.clear()
+        onDailyScheduleChanged?()
         enqueue { [weak self] id in
-            guard let self else { return }
+            guard let self else { return false }
             var failed = false
             do { try OdooContactStore.clear() } catch { failed = true }
             do {
@@ -236,13 +263,14 @@ final class OdooContactsController: ObservableObject {
                 if manager.isEnabled { try await manager.disable() }
             } catch ContactProviderError.domainNotRegistered {}
             catch { failed = true }
-            guard self.operation == id else { return }
+            guard self.operation == id else { return false }
             if failed {
                 self.error = "Entfernen noch nicht bestätigt. Bitte erneut versuchen oder den Anbieter in den iPhone-Einstellungen ausschalten."
             } else {
                 self.cleanupPending = false
                 self.defaults.removeObject(forKey: self.pendingKey)
             }
+            return !failed
         }
     }
 
@@ -266,6 +294,34 @@ final class OdooContactsController: ObservableObject {
         refresh(team: true, odoo: odooEnabled, fetchTeam: true, fetchOdoo: false)
     }
 
+    private struct BackgroundInputs {
+        let scope: Scope
+        let team: TeamLoader
+        let load: Loader
+    }
+
+    // Keep the foreground loaders intact. A background launch has no UI and
+    // can only refresh the exact sources that this account already opted into.
+    func refreshInBackground(scope expected: Scope, team: @escaping TeamLoader,
+                             load: @escaping Loader) async -> Bool {
+        guard !working, backgroundScope == expected, let binding, binding.scope == expected else { return false }
+        attemptedAt = nil // Failure must not throttle the next foreground retry.
+        guard !Task.isCancelled else { return false }
+        teamEnabled = binding.team
+        odooEnabled = binding.odoo
+        let inputs = BackgroundInputs(scope: expected, team: team, load: load)
+        guard let job = refresh(team: binding.team, odoo: binding.odoo, fetchTeam: binding.team,
+                                fetchOdoo: binding.odoo, background: inputs) else { return false }
+        // The serialized job is unstructured so that logout can also cancel it.
+        let result = await withTaskCancellationHandler {
+            await job.value
+        } onCancel: {
+            job.cancel()
+        }
+        if cleanupPending { _ = await task?.value }
+        return result && !Task.isCancelled && backgroundScope == expected
+    }
+
     private static func validateTeam(_ rows: [OdooProviderContact]) throws -> Set<Data> {
         var numbers = Set<String>(), ids = Set<String>(), fingerprints = Set<Data>()
         for row in rows {
@@ -280,23 +336,33 @@ final class OdooContactsController: ObservableObject {
         return fingerprints
     }
 
-    private func refresh(team: Bool, odoo: Bool, fetchTeam: Bool, fetchOdoo: Bool) {
-        guard #available(iOS 18, *), !working, !cleanupPending, let scope, let load, let loadTeam else { return }
-        let activating = !enabled
+    @discardableResult
+    private func refresh(team: Bool, odoo: Bool, fetchTeam: Bool, fetchOdoo: Bool,
+                         background: BackgroundInputs? = nil) -> Task<Bool, Never>? {
+        guard #available(iOS 18, *), !working, !cleanupPending,
+              let scope = background?.scope ?? scope, let load = background?.load ?? load,
+              let loadTeam = background?.team ?? loadTeam else { return nil }
+        let activating = background == nil && !enabled
+        guard activating || backgroundScope == scope else { return nil }
         let removing = (teamEnabled && !team) || (odooEnabled && !odoo)
-        if fetchOdoo || activating || !odoo { attemptedAt = Date() }
+        let selectionChanged = team != teamEnabled || odoo != odooEnabled
+        let full = team == fetchTeam && odoo == fetchOdoo
+        let previousFullSync = selectionChanged ? nil : lastFullSync
+        if background == nil && (fetchOdoo || activating || !odoo) { attemptedAt = Date() }
         // Removal must work offline. Mark it pending before reading the other
         // source, so a process exit cannot restore a revoked selection.
         if removing { defaults.set(true, forKey: pendingKey) }
-        enqueue { [weak self] id in
-            guard let self else { return }
-            var publishing = removing
+        return enqueue { [weak self] id in
+            guard let self else { return false }
+            var changingConsent = removing
             @MainActor func check() throws {
-                guard self.operation == id, !Task.isCancelled, self.scope == scope else { throw CancellationError() }
+                guard self.operation == id, !Task.isCancelled,
+                      self.scope == scope || (background != nil && self.scope == nil) else { throw CancellationError() }
             }
             do {
+                try check()
                 let manager = try ContactProviderManager()
-                if !activating && !manager.isEnabled { self.deactivate(); return }
+                if !activating && !manager.isEnabled { self.deactivate(); return false }
                 let stored = try await Task.detached(priority: .utility) { try OdooContactStore.read() }.value
                 try check()
                 if let stored {
@@ -304,10 +370,13 @@ final class OdooContactsController: ObservableObject {
                           stored.tenantID == scope.tenant else {
                         self.deactivate()
                         self.error = "Eine frühere Kontaktliste wird entfernt. Bitte aktiviere den Anbieter anschließend erneut."
-                        return
+                        return false
                     }
                     self.count = stored.contacts.count
                     self.lastSync = self.defaults.object(forKey: self.lastSyncKey) as? Date
+                } else if (team && !fetchTeam) || (odoo && !fetchOdoo) {
+                    // A partial refresh cannot reconstruct the other source.
+                    throw OdooSnapshotError.invalidSnapshot
                 }
                 // Read the other source only from the same authorized snapshot.
                 // Toggling one source never contacts the other service.
@@ -339,48 +408,60 @@ final class OdooContactsController: ObservableObject {
                 }
                 try check()
                 let contacts = internalRows + externalRows
-                let record = BindingRecord(scope: scope, team: team, odoo: odoo, published: published)
-                let consent = try JSONEncoder().encode(record)
                 self.progress = "An iOS übergeben …"
-                if activating {
+                if selectionChanged {
                     self.defaults.set(true, forKey: self.pendingKey)
-                    publishing = true
+                    changingConsent = true
+                }
+                if activating {
                     if !manager.isEnabled { try await manager.enable() }
                     try check()
                     guard manager.isEnabled else { throw ContactProviderError.deniedByUser }
                     try await manager.reset()
                     try check()
                 }
-                guard manager.isEnabled else { self.deactivate(); return }
+                guard manager.isEnabled else { self.deactivate(); return false }
                 // Use both datasets, not just the Odoo generation. No replacement
                 // for identical content, preserving the previous change journal.
                 if stored?.contacts != contacts {
                     let snapshot = OdooContactSnapshot(tenantID: scope.tenant, accountID: scope.account,
                                                        generation: UUID().uuidString, contacts: contacts, date: Date())
-                    self.defaults.set(true, forKey: self.pendingKey)
-                    publishing = true
+                    // Once the file is atomically replaced it is complete. If
+                    // iOS suspends us before acknowledging it, keep the consent
+                    // and re-signal on the next run, including identical data.
+                    self.defaults.set(true, forKey: self.signalKey)
                     try OdooContactStore.replace(snapshot)
                 }
                 try check()
                 try await manager.signalEnumerator()
                 try check()
-                guard manager.isEnabled else { self.deactivate(); return }
-                self.defaults.set(consent, forKey: self.bindingKey)
+                guard manager.isEnabled else { self.deactivate(); return false }
+                let checkedAt = Date()
+                let record = BindingRecord(scope: scope, team: team, odoo: odoo, published: published,
+                                           fullSync: full ? checkedAt : previousFullSync)
+                self.defaults.set(try JSONEncoder().encode(record), forKey: self.bindingKey)
                 self.defaults.removeObject(forKey: self.legacyKey)
                 if fetchTeam || fetchOdoo {
-                    let checkedAt = Date()
                     self.defaults.set(checkedAt, forKey: self.lastSyncKey)
                     self.lastSync = checkedAt
                 }
+                if full { self.attemptedAt = checkedAt }
                 self.defaults.removeObject(forKey: self.pendingKey)
+                self.defaults.removeObject(forKey: self.signalKey)
                 self.count = contacts.count
                 self.teamEnabled = team
                 self.odooEnabled = odoo
+                self.onDailyScheduleChanged?()
+                return true
             } catch {
-                guard self.operation == id else { return }
-                if publishing || (error as? OdooExportError) == .denied || (error as? OdooExportError) == .invalid {
+                guard self.operation == id else { return false }
+                let interrupted = Task.isCancelled || error is CancellationError
+                if changingConsent || (error as? OdooExportError) == .denied || (error as? OdooExportError) == .invalid
+                    || (error as? ContactProviderError) == .deniedByUser
+                    || (error as? ContactProviderError) == .domainNotRegistered {
                     self.deactivate()
                 }
+                if interrupted { return false }
                 switch error {
                 case ContactProviderError.deniedByUser:
                     self.error = "iOS hat den Zugriff nicht freigegeben. Prüfe die Kontaktanbieter in den iPhone-Einstellungen."
@@ -391,6 +472,7 @@ final class OdooContactsController: ObservableObject {
                 default:
                     self.error = "Der Abgleich ist fehlgeschlagen. Prüfe die Verbindung und versuche es erneut."
                 }
+                return false
             }
         }
     }
@@ -436,7 +518,9 @@ private struct OdooContactsSettings: View {
             }
             Section {
                 if let count = provider.count { LabeledContent("An iOS übergeben", value: String(count)) }
-                if let date = provider.lastSync { LabeledContent("Letzter Abgleich mit Fonado", value: date.formatted(date: .abbreviated, time: .shortened)) }
+                if provider.enabled {
+                    LabeledContent("Letzter Vollabgleich", value: provider.lastFullSync?.formatted(date: .abbreviated, time: .shortened) ?? "Ausstehend")
+                }
                 if provider.working {
                     HStack { ProgressView(); Text(provider.progress ?? "Bitte warten …") }
                 } else if provider.cleanupPending {
@@ -446,7 +530,7 @@ private struct OdooContactsSettings: View {
                 }
                 if let message = provider.error { Text(message).foregroundStyle(.secondary) }
             } footer: {
-                Text("Beim Abmelden entfernt Fonado die gesamte Fonado-Liste von diesem iPhone.")
+                Text("Fonado aktualisiert die gewählten Kontakte beim Öffnen und plant täglich einen Abgleich im Hintergrund. iOS entscheidet, wann der Abgleich ausgeführt wird. Beim Abmelden entfernt Fonado die gesamte Fonado-Liste von diesem iPhone.")
             }
         }
         .navigationTitle("iPhone-Kontakte")

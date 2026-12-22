@@ -7,10 +7,17 @@
 		<string>INStartCallIntent</string>
 		<string>INStartAudioCallIntent</string>
 	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>ai.fonado.ios.contacts.daily</string>
+		<string>ai.fonado.ios.contacts.retry</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 		<string>voip</string>
+		<string>processing</string>
+		<string>fetch</string>
 	</array>
 	<key>UIAppFonts</key>
 	<array>

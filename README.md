@@ -2,6 +2,18 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Version 0.2.14 (22) · Täglicher Kontaktabgleich im Hintergrund
+
+[Buildanleitung und Quellverweise für 0.2.14 (22)](Quellcode-0.2.14-22.md)
+
+Öffne Fonado nach dem Update einmal. Die bereits gewählten Quellen bleiben aktiv. Ab iOS 18 zeigt **Zahnrad → Telefonie → iPhone-Kontakte → Letzter Vollabgleich** den letzten erfolgreichen Abgleich aller gewählten Quellen an. Ein einzelnes Team-Update verändert den Zeitpunkt bei gleichzeitig aktivierten Odoo-Kontakten nicht. Auf älteren Installationen ohne diesen Zeitstempel wird der erste Abgleich sofort fällig.
+
+- Die App plant die nächste Hintergrundverarbeitung mit Netzverbindung frühestens 24 Stunden nach dem letzten Vollabgleich. Eine zweite Startmöglichkeit über die App-Aktualisierung ist ab 26 Stunden vorgesehen. Ein erfolgreicher Abgleich ersetzt beide Termine. Beim Abschalten der letzten Quelle und beim Abmelden entfallen beide.
+- Falls die Verarbeitung ausläuft, das Netz fehlt, ein Gespräch läuft oder der gesperrte Schlüsselbund den Zugriff verhindert, bleibt ein neuer Versuch ab zwei Stunden nach dem Start eingeplant. Die Anmeldung verbleibt im Schlüsselbund der App. Kontowechsel, Widerrufe und Serverberechtigungen werden geprüft, bevor Kontakte übernommen werden.
+- Unter **Einstellungen → Allgemein → Hintergrundaktualisierung** muss die [Hintergrundaktualisierung](https://support.apple.com/de-at/118408) für Fonado erlaubt sein. [iOS legt den Startzeitpunkt fest](https://developer.apple.com/forums/thread/685525). Nach dem Wegwischen im App-Umschalter Fonado wieder öffnen. Die automatische Aktualisierung im Vordergrund und die manuelle Aktualisierung bleiben verfügbar.
+
+Die Prüfungen in [daily-scheduler-checks.py](ios/Checks/daily-scheduler-checks.py), [daily-account-checks.py](ios/Checks/daily-account-checks.py) und [odoo-controller-checks.py](ios/Checks/odoo-controller-checks.py) verwenden lokale Testdaten. Ein echter, von iOS gestarteter Lauf muss auf einem iPhone beobachtet werden.
+
 ## Version 0.2.13 (21) · Interne Durchwahlen und Odoo-Kontakte auf dem iPhone
 
 Ab iOS 18 kannst du über das **Zahnrad oben rechts → Telefonie → iPhone-Kontakte** zwei Quellen einzeln einschalten. **Interne Durchwahlen** ist neu und anfangs ausgeschaltet. Deine Wahl für **Odoo-Kontakte** bleibt beim Update erhalten. Beide Schalter nutzen denselben schreibgeschützten [iOS-Kontaktanbieter](https://developer.apple.com/documentation/ContactProvider) und dieselbe Fonado-Liste. Voraussetzung ist die Freigabe des aktiven Telefoniekontos auf dem Server.
