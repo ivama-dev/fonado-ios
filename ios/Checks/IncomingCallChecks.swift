@@ -17,7 +17,11 @@ final class FakeIncomingReporter: IncomingCallReporting {
         reportedContacts.append(contact)
         if automatic { completion(true) } else { completions.append(completion) }
     }
-    func update(id: UUID, contact: Contact) { updated.append(id); updatedContacts.append(contact) }
+    func update(id: UUID, contact: Contact) {
+        precondition(!ends.contains(id), "Never update the native caller after ending that call")
+        updated.append(id)
+        updatedContacts.append(contact)
+    }
     func connected(id: UUID) { connections.append(id) }
     func end(id: UUID, reason: SystemCallEnd) { ends.append(id) }
     func requestAnswer(id: UUID) { answerRequests.append(id) }
@@ -154,6 +158,25 @@ struct IncomingCallChecks {
             f.coordinator.refreshIncomingTeam()
             precondition(f.reporter.reportedContacts == [nil] && f.reporter.updatedContacts.isEmpty && f.rings.isEmpty)
         }
+        for accepted in [true, false] {
+            let f = IncomingFixture()
+            f.reporter.automatic = false
+            f.coordinator.receivePush(f.cloudPayload(number: member.number)) { f.completedPush += 1 }
+            f.coordinator.resolveIncomingTeam = lookup
+            f.coordinator.refreshIncomingTeam()
+            f.coordinator.remoteEnded(callID: cloudID)
+            precondition(f.reporter.updated.isEmpty && f.reporter.ends.isEmpty && f.rings.isEmpty)
+            // A new call and a changed directory must not affect the pending report.
+            f.reporter.automatic = true
+            f.coordinator.resolveIncomingTeam = { _ in nil }
+            f.sip(.incoming, callID: "next", number: "272", displayName: "")
+            f.reporter.completions.removeFirst()(accepted)
+            let changes = zip(f.reporter.updated, f.reporter.updatedContacts).filter { $0.0 == f.uuid }
+            precondition(changes.map { $0.1 } == (accepted ? [member] : []))
+            precondition(f.reporter.ends == (accepted ? [f.uuid] : []) && f.completedPush == 1)
+            precondition(f.rings == [f.sipID] && f.coordinator.ringingCall?.contact?.number == "272")
+        }
+        print("PASS: preserve caller before delayed native hang-up, ignore rejection and isolate the next call")
         print("PASS: initial and delayed incoming team names, SIP-only calls, call changes, privacy and push authorization")
     }
 

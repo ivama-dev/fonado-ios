@@ -85,9 +85,7 @@ final class FonadoCallIntentHandler: NSObject, INStartCallIntentHandling {
     private weak var phone: PhoneStore?
     init(phone: PhoneStore) { self.phone = phone }
     private func contact(_ person: INPerson) -> Contact? {
-        guard let value = person.personHandle?.value,
-              let number = try? SIPAccount.normalizedNumber(value) else { return nil }
-        return Contact(id: number, name: person.displayName, role: "Siri", number: number)
+        SystemCallActivity.contact([person], resolveTeam: { self.phone?.manager.resolveIncomingTeam($0) })
     }
     private func person(_ contact: Contact) -> INPerson {
         INPerson(personHandle: INPersonHandle(value: contact.number, type: .phoneNumber),
@@ -99,6 +97,10 @@ final class FonadoCallIntentHandler: NSObject, INStartCallIntentHandling {
             guard let input = intent.contacts, !input.isEmpty else { completion([.needsValue()]); return }
             guard input.count == 1 else { completion([.unsupported()]); return }
             if contact(input[0]) != nil { completion([.success(with: input[0])]); return }
+            // Never replace an unverified PBX address by a display-name match.
+            if let value = input[0].personHandle?.value, TeamCallHandle.isAddress(value) {
+                completion([.unsupported()]); return
+            }
             let name = input[0].displayName.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             let contacts = (phone?.favorites ?? []) + (phone?.recents.map(\.contact) ?? [])
             var seen: Set<String> = []
@@ -132,7 +134,8 @@ final class FonadoCallIntentHandler: NSObject, INStartCallIntentHandling {
                 completion(INStartCallIntentResponse(code: .failureCallInProgress, userActivity: nil)); return
             }
             let activity = NSUserActivity(activityType: "INStartCallIntent")
-            activity.userInfo = ["fonado_number": target.number, "fonado_name": target.name, "fonado_request": UUID().uuidString]
+            activity.userInfo = ["fonado_number": TeamCallHandle.value(for: target) ?? target.number,
+                                 "fonado_name": target.name, "fonado_request": UUID().uuidString]
             completion(INStartCallIntentResponse(code: .continueInApp, userActivity: activity))
         }
     }

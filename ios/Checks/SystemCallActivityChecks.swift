@@ -20,6 +20,39 @@ struct SystemCallActivityChecks {
                                   contactIdentifier: nil, customIdentifier: nil)
         let callback = SystemCallActivity.contact(from: intent([teamCaller]))
         precondition(callback?.name == "Alex Beispiel" && callback?.number == "550")
+        for number in ["525", "550"] {
+            let member = Contact(id: "team:a:\(number)", name: "Anna Müller", role: "Team", number: number)
+            let address = "Anna Müller · DW \(number)"
+            let lookup: (String) -> Contact? = { $0 == number ? member : nil }
+            let cached = Contact(id: "incoming-team:" + number, name: member.name, role: "Eingehend", number: number)
+            precondition(TeamCallHandle.value(for: member) == address && TeamCallHandle.value(for: cached) == address)
+            func teamPerson(_ handle: String) -> INPerson {
+                INPerson(personHandle: INPersonHandle(value: handle, type: .unknown), nameComponents: nil,
+                         displayName: "untrusted", image: nil, contactIdentifier: nil, customIdentifier: nil)
+            }
+            let incoming = teamPerson(address)
+            let missed = INCallRecord(__identifier: "missed", dateCreated: nil, callRecordType: .missed,
+                                      callCapability: .audioCall, callDuration: nil, unseen: true,
+                                      participants: [incoming], numberOfCalls: 1, isCallerIdBlocked: false)
+            precondition(SystemCallActivity.contact(from: intent(nil, record: missed), resolveTeam: lookup) == member)
+            precondition(SystemCallActivity.contact(from: intent([teamPerson(address.lowercased())]), resolveTeam: lookup) == member)
+            precondition(SystemCallActivity.contact(from: intent([incoming])) == nil)
+            precondition(SystemCallActivity.contact(from: intent([incoming, incoming]), resolveTeam: lookup) == nil)
+            precondition(SystemCallActivity.contact(from: intent([incoming], video: true), resolveTeam: lookup) == nil)
+            let handoff = NSUserActivity(activityType: "INStartCallIntent")
+            handoff.userInfo = ["fonado_request": "team", "fonado_number": address]
+            precondition(SystemCallActivity.request(from: handoff, resolveTeam: lookup)?.contact == member)
+            precondition(SystemCallActivity.request(from: handoff) == nil)
+            for value in ["Andere Person · DW \(number)", "Anna Müller \(number)", address + "9",
+                          address + "#", address + "\n", "Anna Müller · DW +\(number)", "X · DW 111 · DW \(number)"] {
+                precondition(SystemCallActivity.contact(from: intent([teamPerson(value)]), resolveTeam: lookup) == nil)
+            }
+        }
+        for number in ["0", "0123", "+43525", "1234567", "anonym", "５２５", "*525#"] {
+            precondition(TeamCallHandle.value(for: Contact(id: "team:a:u", name: "Test", role: "Team", number: number)) == nil)
+        }
+        precondition(TeamCallHandle.value(for: Contact(id: "local", name: "Test", role: "Kontakt", number: "525")) == nil)
+        print("PASS: verified PBX callback via Recents, missed record or handoff, cold cache, changed names and malformed handles")
         precondition(SystemCallActivity.contact(from: intent([person("+1 202 555 0133")]))?.number == "+12025550133")
         precondition(SystemCallActivity.contact(from: intent([person("100")], video: true)) == nil)
         precondition(SystemCallActivity.contact(from: intent([person("100"), person("101")])) == nil)

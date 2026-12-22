@@ -52,6 +52,29 @@ struct TeamDirectoryChecks {
                                   number: "101", personalDeviceCount: 0, personalDevices: [])
             let duplicate = TeamSnapshot(schemaVersion: 1, tenantID: "alpha", tenantName: "Test", revision: 5,
                                          selfUserID: "owner", members: [anna, same])
+            let directory = TeamDirectory()
+            directory.setContext(context)
+            directory.didLoadTeam = { _, received in
+                if let received { cold.replace(with: received, scope: scope, now: now) }
+                else { cold.clear() }
+            }
+            for code: URLError.Code in [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                                        .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed] {
+                await directory.refresh { enriched }
+                await directory.refresh { throw URLError(code) }
+                precondition(directory.snapshot == nil && directory.errorMessage != nil)
+                precondition(cold.contact("101", scope: scope, now: now)?.name == anna.name)
+                precondition(cold.contact("101", scope: scope, now: now.addingTimeInterval(86400)) == nil)
+            }
+            for error: Error in [URLError(.userAuthenticationRequired), URLError(.serverCertificateUntrusted),
+                                 URLError(.badServerResponse), TeamDirectoryError.invalidResponse] {
+                await directory.refresh { enriched }
+                cold.offlineScope = scope
+                await directory.refresh { throw error }
+                precondition(cold.offlineScope == nil && cold.contact("101", scope: scope, now: now) == nil)
+                precondition(!FileManager.default.fileExists(atPath: file.path))
+            }
+            print("PASS: transport failures preserve display names only, invalid or denied responses invalidate them")
             cold.replace(with: duplicate, scope: scope, now: now)
             precondition(IncomingTeamNames(file: file).contact("101", scope: scope, now: now) == nil)
             cold.replace(with: enriched, scope: scope, now: now)

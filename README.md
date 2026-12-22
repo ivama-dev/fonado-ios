@@ -2,6 +2,14 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Version 0.2.11 (19) · Anrufernamen in der Telefon-App
+
+Auf dem iPhone meldet Fonado Anrufe über CallKit. Bei eindeutig zugeordneten internen Durchwahlen liefert die App den Teamnamen als Anrufernamen. Falls die Telefon-App im Verlauf die Adresse anzeigt, enthält auch diese den Namen, zum Beispiel „Mara Beispiel · DW 525“. Beim Rückruf prüft Fonado die Adresse gegen das Team des aktiven Anschlusses. Gewählt wird nur die Durchwahl. Lässt sich die Zuordnung nicht bestätigen, öffne das Team und prüfe die Durchwahl dort. Nummern aus früheren Versionen sind weiterhin wählbar.
+
+Das geschützte Namensverzeichnis kann kurze Netzwerkausfälle bis zum bisherigen Ablauf nach 24 Stunden überbrücken. Falls ein Anruf vor der Bestätigung durch iOS endet, übermittelt Fonado einen zwischenzeitlich erkannten Namen noch vor dem Anrufende. In der lokalen Diagnose stehen die Art der Übergabe und die Reihenfolge der Meldungen ohne Namen oder Nummern.
+
+Externe Kontakte behalten ihre Rufnummer. Bei entsprechender Freigabe kann die App die Anzeige im laufenden Anruf mit dem Namen eines eindeutigen Odoo-Treffers ergänzen. Ein Import ins persönliche Adressbuch erfolgt dabei nicht. Die Darstellung in Apples Telefon-App und das Verhalten bei einem echten Rückruf müssen auf dem Gerät geprüft werden. Historische Einträge in Apples Anrufliste bleiben unverändert.
+
 ## Version 0.2.10 (18) · Interner Test
 
 Beim ersten Klingeln übergibt Fonado den Namen aus dem Team der aktiven Telefonanlage und die Durchwahl als Rückrufziel an iOS. Auch bei einer erst später eintreffenden Teamliste wird derselbe Anruf aktualisiert. Der VoIP-Push enthält weiterhin keinen Namen. Die Apple-Telefon-App entscheidet über die Darstellung im Verlauf. Bereits beendete Anrufe werden nicht umgeschrieben.

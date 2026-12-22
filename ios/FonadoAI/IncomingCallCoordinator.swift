@@ -115,7 +115,9 @@ final class IncomingCallCoordinator {
     }
     private var tombstones: [String: Date] = [:]
     private var reporting: Set<UUID> = []
-    private var deferredEnds: [UUID: SystemCallEnd] = [:]
+    // Keep the identity as it was at hang-up, even if a different call starts
+    // before iOS confirms this report. Never resolve a finished call again.
+    private var deferredEnds: [UUID: (reason: SystemCallEnd, contact: Contact?)] = [:]
     var resolveIncomingTeam: (String) -> Contact? = { _ in nil }
     var authorizePush: (IncomingPush) -> Bool = { _ in true }
     var handlesSIP: () -> Bool = { true }
@@ -302,8 +304,13 @@ final class IncomingCallCoordinator {
         reporter.report(id: current.uuid, contact: reportedContact) { [weak self] success in
             guard let self else { completion(); return }
             reporting.remove(current.uuid)
-            if let reason = deferredEnds.removeValue(forKey: current.uuid) {
-                if success { reporter.end(id: current.uuid, reason: reason) }
+            if let ended = deferredEnds.removeValue(forKey: current.uuid) {
+                if success {
+                    if let latest = ended.contact, latest != reportedContact {
+                        reporter.update(id: current.uuid, contact: latest)
+                    }
+                    reporter.end(id: current.uuid, reason: ended.reason)
+                }
             } else if pending?.uuid == current.uuid {
                 if success {
                     pending?.reported = true
@@ -341,7 +348,7 @@ final class IncomingCallCoordinator {
         callFinished(current.callID)
         remember(current.callID)
         current.answer?(false)
-        if reporting.contains(current.uuid) { deferredEnds[current.uuid] = reason }
+        if reporting.contains(current.uuid) { deferredEnds[current.uuid] = (reason, current.contact) }
         else if current.reported { reporter.end(id: current.uuid, reason: reason) }
         if terminateSIP, let sipID = current.sipID { endSIP(sipID) }
         changed()

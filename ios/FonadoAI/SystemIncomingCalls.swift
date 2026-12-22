@@ -11,7 +11,8 @@ enum BackgroundCallConfiguration {
 }
 
 // Select exactly one system UI for the lifetime of the process. Never report the
-// same VoIP push to both frameworks. iOS 27 is the initial LCK pilot baseline.
+// same VoIP push to both frameworks. CallKit supports an explicit caller name
+// override. Keep the LiveCommunicationKit pilot available only in debug builds.
 @MainActor
 private protocol NativeIncomingUI: IncomingCallReporting, OutgoingCallReporting, SystemCallControlling {
     var onOutgoingStart: (UUID) -> Bool { get set }
@@ -70,13 +71,18 @@ final class SystemIncomingCalls: NSObject, IncomingCallReporting, OutgoingCallRe
     private(set) var token: Data?
 
     override init() {
-        if #available(iOS 27.0, *) {
+        #if DEBUG
+        if #available(iOS 27.0, *), ProcessInfo.processInfo.arguments.contains("-FonadoLiveCommunicationPilot") {
             ui = LiveIncomingUI()
             integrationName = "LiveCommunicationKit"
         } else {
             ui = CallKitIncomingUI()
             integrationName = "CallKit"
         }
+        #else
+        ui = CallKitIncomingUI()
+        integrationName = "CallKit"
+        #endif
         super.init()
         coordinator = IncomingCallCoordinator(reporter: self)
         ui.coordinator = coordinator
@@ -152,16 +158,38 @@ private final class CallKitIncomingUI: NSObject, NativeIncomingUI, @preconcurren
     }
 
     func report(id: UUID, contact: Contact?, completion: @escaping (Bool) -> Void) {
-        provider.reportNewIncomingCall(with: id, update: updateFor(contact)) { error in
+        let update = updateFor(contact)
+        traceIdentity(update, initial: true)
+        provider.reportNewIncomingCall(with: id, update: update) { error in
             // Delegate delivery is on main; report completion is not documented as main.
             Task { @MainActor in completion(error == nil) }
         }
     }
-    func update(id: UUID, contact: Contact) { provider.reportCall(with: id, updated: updateFor(contact)) }
+    func update(id: UUID, contact: Contact) {
+        let update = updateFor(contact)
+        traceIdentity(update, initial: false)
+        provider.reportCall(with: id, updated: update)
+    }
+    // Diagnostics are local and contain neither the name nor the dial string.
+    private func traceIdentity(_ update: CXCallUpdate, initial: Bool) {
+        let kind: String
+        if update.remoteHandle?.type == .generic {
+            kind = update.remoteHandle?.value == update.localizedCallerName ? "anonym" : "Teamname und Durchwahl"
+        } else {
+            kind = update.remoteHandle?.value == update.localizedCallerName ? "nur Nummer" : "Name und Nummer"
+        }
+        coordinator?.trace("CallKit \(initial ? "Erstmeldung" : "Aktualisierung") · \(kind)")
+    }
+    private func handleFor(_ contact: Contact?) -> CXHandle {
+        guard let contact else { return CXHandle(type: .generic, value: "Unbekannter Anrufer") }
+        if let address = TeamCallHandle.value(for: contact) {
+            return CXHandle(type: .generic, value: address)
+        }
+        return CXHandle(type: .phoneNumber, value: contact.number)
+    }
     private func updateFor(_ contact: Contact?) -> CXCallUpdate {
         let update = CXCallUpdate()
-        update.remoteHandle = CXHandle(type: contact == nil ? .generic : .phoneNumber,
-                                       value: contact?.number ?? "Unbekannter Anrufer")
+        update.remoteHandle = handleFor(contact)
         update.localizedCallerName = contact?.name ?? "Unbekannter Anrufer"
         update.hasVideo = false
         update.supportsHolding = true
@@ -183,7 +211,7 @@ private final class CallKitIncomingUI: NSObject, NativeIncomingUI, @preconcurren
     func startOutgoing(id: UUID, contact: Contact, failed: @escaping () -> Void) {
         outgoingIDs.insert(id)
         outgoingContacts[id] = contact
-        let action = CXStartCallAction(call: id, handle: CXHandle(type: .phoneNumber, value: contact.number))
+        let action = CXStartCallAction(call: id, handle: handleFor(contact))
         action.contactIdentifier = contact.name
         controller.request(CXTransaction(action: action)) { error in
             if error != nil { Task { @MainActor in self.outgoingIDs.remove(id); self.outgoingContacts.removeValue(forKey: id); failed() } }

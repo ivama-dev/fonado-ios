@@ -295,24 +295,38 @@ final class PhoneStore: ObservableObject {
         guard cloudPushActive, account.username == endpoint, !busy, registration == .registered else {
             throw PhoneError.message("Fonado ist gerade nicht verbunden. Bitte später erneut versuchen.")
         }
+        // A callback can start after a registration delay. Revalidate the address
+        // before dialing and resolve number-only entries from earlier app versions.
+        let target: Contact
+        if let address = TeamCallHandle.value(for: contact) {
+            guard let current = TeamCallHandle.resolve(address, using: manager.resolveIncomingTeam) else {
+                throw PhoneError.message("Die Durchwahl konnte nicht bestätigt werden. Bitte im Team prüfen.")
+            }
+            target = current
+        } else {
+            target = IncomingCaller.team(contact.number, displayName: contact.name,
+                                         resolve: manager.resolveIncomingTeam) ?? contact
+        }
         let started = await withCheckedContinuation { continuation in
-            manager.startSystemCall(contact) { continuation.resume(returning: $0) }
+            manager.startSystemCall(target) { continuation.resume(returning: $0) }
         }
         guard started else { throw PhoneError.message("Der Anruf konnte nicht gestartet werden.") }
     }
     @discardableResult
     func continueCallActivity(_ activity: NSUserActivity) -> Bool {
-        guard let request = SystemCallActivity.request(from: activity) else { return false }
-        continueCall(number: request.contact.number, name: request.contact.name, request: request.id)
+        guard let request = SystemCallActivity.request(from: activity, resolveTeam: manager.resolveIncomingTeam) else { return false }
+        continueCall(request.contact, request: request.id)
         return true
     }
-    private func continueCall(number: String, name: String, request: String) {
-        guard !handledIntentRequests.contains(request), let normalized = try? SIPAccount.normalizedNumber(number) else { return }
+    private func continueCall(_ contact: Contact, request: String) {
+        guard !handledIntentRequests.contains(request),
+              (try? SIPAccount.normalizedNumber(contact.number)) == contact.number else { return }
         if handledIntentRequests.count >= 100 { handledIntentRequests.removeAll() }
         handledIntentRequests.insert(request)
+        let endpoint = account.username
         Task { [weak self] in
-            guard let self else { return }
-            do { try await startNativeCall(Contact(id: normalized, name: name, role: "Anrufliste", number: normalized)) }
+            guard let self, account.username == endpoint else { return }
+            do { try await startNativeCall(contact) }
             catch { manager.show(error.localizedDescription) }
         }
     }

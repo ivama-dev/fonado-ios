@@ -43,7 +43,8 @@ final class TeamDirectory: ObservableObject {
             guard request == generation, self.context == context else { return }
             // Never leave a removed colleague callable after a failed refresh.
             snapshot = nil
-            didLoadTeam(context, nil)
+            // Only the short-lived, display-only index can outlive a network outage.
+            if !IncomingTeamNames.isTransportFailure(error) { didLoadTeam(context, nil) }
             errorMessage = error.localizedDescription
         }
     }
@@ -167,6 +168,17 @@ final class IncomingTeamNames {
 
     private let file: URL
     private var index: Index?
+    // In memory only, and only until the next successful membership read.
+    var offlineScope: Scope?
+
+    static func isTransportFailure(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+             .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return true
+        default: return false
+        }
+    }
 
     init(file: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("fonado-incoming-team-v1.json")) {
@@ -178,6 +190,7 @@ final class IncomingTeamNames {
     }
 
     func clear() {
+        offlineScope = nil
         index = nil
         try? FileManager.default.removeItem(at: file)
     }
@@ -218,6 +231,6 @@ final class IncomingTeamNames {
 
     func contact(_ number: String, scope: Scope, now: Date = Date()) -> Contact? {
         guard isFresh(for: scope, now: now), let name = index?.names[number] else { return nil }
-        return Contact(id: number, name: name, role: "Eingehend", number: number)
+        return Contact(id: "incoming-team:" + number, name: name, role: "Eingehend", number: number)
     }
 }

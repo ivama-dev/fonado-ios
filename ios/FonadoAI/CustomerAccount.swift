@@ -354,8 +354,10 @@ final class CustomerAccount: ObservableObject {
                   saved.device_expires_at > Int(Date().timeIntervalSince1970) else { return nil }
         }
         if phone.cloudPushActive && !scope.matches(phone.cloudPushBinding) { return nil }
-        if accountLoaded, historyMemberships != nil {
-            guard signedIn, activeCloudMembership?.id == scope.tenant else { return nil }
+        if accountLoaded, let memberships = historyMemberships {
+            guard signedIn, memberships.contains(scope.tenant),
+                  activeCloudMembership?.id == scope.tenant ||
+                  (phone.cloudPushActive && incomingNames?.offlineScope == scope) else { return nil }
         } else {
             guard signedIn || sessionLockedAtLaunch, phone.cloudPushActive, scope.matches(phone.cloudPushBinding)
             else { return nil }
@@ -687,6 +689,7 @@ final class CustomerAccount: ObservableObject {
         cloudMessage = ""
         do {
             let cloud: CloudSummary = try await requestData("me", cloud: true)
+            incomingNames?.offlineScope = nil
             pictureThumbnail = cloud.user?.id == accountID ? cloud.user?.picture?.thumbnail : nil
             cloudMemberships = cloud.tenants
             historyMemberships = Set(cloud.tenants.map(\.id))
@@ -706,6 +709,12 @@ final class CustomerAccount: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            // Keep only the previously verified display scope, never a callable team.
+            if IncomingTeamNames.isTransportFailure(error) {
+                incomingNames?.offlineScope = incomingScope
+            } else {
+                incomingNames?.clear()
+            }
             cloudMemberships = []
             updateTeamContext()
             updateAddressBookContext()
