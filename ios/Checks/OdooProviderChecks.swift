@@ -65,6 +65,66 @@ enum OdooProviderChecks {
         print("PASS: 3528 synthetic CNMutableContact mappings, organization, fallback name, email and phone labels")
     }
 
+    static func checkTeamCards(_ storage: OdooSnapshotFile) throws {
+        typealias Member = (id: String, name: String, number: String?)
+        func cards(_ rows: [Member]) -> [Row] {
+            Row.teamCards(rows, selfID: "reader", company: "Beispiel GmbH")
+        }
+        let members: [Member] = [
+            ("b", "Robin Beispiel", "550"), ("reader", "Ich", "510"), ("a", "  Tina Test  ", "525"),
+            ("c", "Doppelt", "511"), ("d", "Auch doppelt", "511"),
+            ("e", "Andere Person", "510"), ("f", "name@example.invalid", "512"),
+            ("g", "Noch ein Name", "512"), ("h", "name@example.invalid", "513"),
+            ("i", "Falscher\nName", "514"), ("j", " ", "515"), ("k", "Ohne Nummer", nil),
+            ("l", "Doppelte ID", "516"), ("l", "Weitere Nummer", "517"), ("", "Ohne ID", "518"),
+            ("m", "519", "519"), ("n", "Name＠Beispiel", "520")
+        ]
+        let team = cards(members)
+        precondition(team == cards(Array(members.reversed())))
+        precondition(team.map { $0.id } == ["team:a", "team:b"] && team.map { $0.name } == ["Tina Test", "Robin Beispiel"])
+        for (person, number) in zip(team, ["525", "550"]) {
+            precondition(person.phones == [.init(label: "extension", value: number)])
+            let card = person.contactCard()
+            precondition(card.contactType == .person && card.givenName == person.name && card.familyName.isEmpty)
+            precondition(card.organizationName == "Beispiel GmbH" && card.emailAddresses.isEmpty && card.jobTitle.isEmpty)
+            precondition(card.phoneNumbers.count == 1 && card.phoneNumbers[0].label == "Fonado intern")
+            precondition(card.phoneNumbers[0].value.stringValue == number)
+        }
+        precondition(cards([("reader", "Ich", "525")]).isEmpty)
+        precondition(Row.teamCards(members, selfID: "", company: "Beispiel GmbH").isEmpty)
+        precondition(Row.teamCards(members, selfID: "reader", company: "").isEmpty)
+        for number in ["", "5", "50", "112", "122", "133", "144", "911", "499", "600", "5250",
+                       "0525", "+525", "525 ", " 525", "5-25", "*525#", "525\n", "５２５", "5٢٥"] {
+            precondition(cards([("bad", "Test", number)]).isEmpty)
+        }
+        precondition(cards([("low", "Anfang", "500"), ("high", "Ende", "599")]).count == 2)
+        print("PASS: team 525/550, exact 500–599 range, own, ambiguous, invalid and unsafe entries excluded")
+
+        let external = row(0)
+        let both = snapshot("unchanged-odoo", [external] + team)
+        try storage.replace(both)
+        let first = try State(data: storage.data())
+        let fetched = try allPages(first, size: 1)
+        precondition(fetched == both.contacts && both.identifier(external) != both.identifier(team[0]))
+        let malformed = Row(id: "team:bad", name: "Test", first_name: "", last_name: "",
+                            company: "Beispiel GmbH", email: "", position: "", phones: [.init(label: "extension", value: "112")])
+        try reject(.invalidSnapshot) { try storage.replace(snapshot("unsafe", [malformed])) }
+        try reject(.invalidSnapshot) { try storage.replace(snapshot("own", team, user: "a")) }
+        let changed = cards([("a", "Tina Neu", "526")])
+        let reduced = snapshot("unchanged-odoo", [external] + changed)
+        try storage.replace(reduced)
+        let second = try State(data: storage.data())
+        let delta = try second.batch(marker: first.marker, offset: 0, limit: 200)
+        precondition(reduced.identifier(changed[0]) == both.identifier(team[0]))
+        precondition(Array(delta.updated) == [1] && Array(delta.deleted) == [both.identifier(team[1])])
+        try storage.replace(snapshot("unchanged-odoo", [external]))
+        let final = try State(data: storage.data())
+        let removal = try final.batch(marker: second.marker, offset: 0, limit: 200)
+        precondition(final.snapshot?.contacts == [external] && removal.updated.isEmpty)
+        precondition(Array(removal.deleted) == [both.identifier(team[0])])
+        print("PASS: Odoo and team coexist, stable team ID after rename and reassignment, team-only deletion")
+    }
+
     static func main() throws {
         // Never open the App Group, address book, network or any real account.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -194,5 +254,6 @@ enum OdooProviderChecks {
         try reject(.expiredPage) { _ = try cleared.page(marker: userState.marker, offset: 1, limit: 31) }
         try reject(.expiredAnchor) { _ = try cleared.batch(marker: userState.marker, offset: 0, limit: 31) }
         print("PASS: empty dataset, same generation with changed content, expired pages/anchors, tenant switch, account switch and logout")
+        try checkTeamCards(storage)
     }
 }

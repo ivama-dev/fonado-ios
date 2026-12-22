@@ -183,6 +183,10 @@ private final class CallKitIncomingUI: NSObject, NativeIncomingUI, @preconcurren
     private func handleFor(_ contact: Contact?) -> CXHandle {
         guard let contact else { return CXHandle(type: .generic, value: "Unbekannter Anrufer") }
         if let address = TeamCallHandle.value(for: contact) {
+            if TeamCallHandle.isProviderNumber(contact.number),
+               coordinator?.isPublishedTeamMember(contact) == true {
+                return CXHandle(type: .phoneNumber, value: contact.number)
+            }
             return CXHandle(type: .generic, value: address)
         }
         return CXHandle(type: .phoneNumber, value: contact.number)
@@ -190,7 +194,13 @@ private final class CallKitIncomingUI: NSObject, NativeIncomingUI, @preconcurren
     private func updateFor(_ contact: Contact?) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = handleFor(contact)
-        update.localizedCallerName = contact?.name ?? "Unbekannter Anrufer"
+        // A bare push can arrive before the account has been loaded. Supplying
+        // the digits as an explicit name would override Apple's contact match.
+        if let contact, contact.name == contact.number, TeamCallHandle.isProviderNumber(contact.number) {
+            update.localizedCallerName = nil
+        } else {
+            update.localizedCallerName = contact?.name ?? "Unbekannter Anrufer"
+        }
         update.hasVideo = false
         update.supportsHolding = true
         update.supportsGrouping = false
@@ -212,7 +222,9 @@ private final class CallKitIncomingUI: NSObject, NativeIncomingUI, @preconcurren
         outgoingIDs.insert(id)
         outgoingContacts[id] = contact
         let action = CXStartCallAction(call: id, handle: handleFor(contact))
-        action.contactIdentifier = contact.name
+        // A display name is not a CNContact identifier. We do not read the user's
+        // contact store to find one. The name is passed in the call update.
+        if !TeamCallHandle.isProviderNumber(contact.number) { action.contactIdentifier = contact.name }
         controller.request(CXTransaction(action: action)) { error in
             if error != nil { Task { @MainActor in self.outgoingIDs.remove(id); self.outgoingContacts.removeValue(forKey: id); failed() } }
         }

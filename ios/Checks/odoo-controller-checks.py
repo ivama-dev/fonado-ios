@@ -42,7 +42,7 @@ stubs = r'''
 enum ContactProviderError: Error { case domainNotRegistered, deniedByUser, cannotEnumerate }
 @MainActor final class ContactProviderManager {
     static var active = false, deny = false, failReset = false
-    static var enabling: Gate?
+    static var enabling: Gate?, signaling: Gate?
     static var events: [String] = []
     init() throws {}
     var isEnabled: Bool { Self.active }
@@ -61,6 +61,7 @@ enum ContactProviderError: Error { case domainNotRegistered, deniedByUser, canno
         guard let complete = try OdooContactStore.read(), Self.active else {
             preconditionFailure("Signaled while unavailable or before publishing the complete snapshot")
         }
+        if let gate = Self.signaling { await gate.stop() }
         Self.events.append("signal-\(complete.contacts.count)")
     }
 }
@@ -70,7 +71,19 @@ enum ContactProviderError: Error { case domainNotRegistered, deniedByUser, canno
     var revision = "a", wrongTenant = false, denied = false
     var interrupt = false, changeGenerationOnce = false
     var offsets: [Int] = []
-    var pageGate: Gate?
+    var pageGate: Gate?, teamGate: Gate?
+    var teamCalls = 0, teamDenied = false
+    var names = ["525": "Mara Beispiel", "550": "Alex Muster"]
+    func team() async throws -> [OdooProviderContact] {
+        teamCalls += 1
+        if let teamGate { await teamGate.stop() }
+        if teamDenied { throw OdooExportError.denied }
+        return names.keys.sorted().map { ext in
+            OdooProviderContact(id: "team:" + ext, name: names[ext]!, first_name: "", last_name: "",
+                                company: "Example", email: "", position: "",
+                                phones: [.init(label: "extension", value: ext)])
+        }
+    }
     init(_ scope: OdooProviderScope) { self.scope = scope }
     func fetch(_ request: OdooDirectoryDownload.Request) async throws -> OdooDirectoryDownload.Page {
         precondition(request.tenant_id == scope.tenant)
@@ -89,7 +102,7 @@ enum ContactProviderError: Error { case domainNotRegistered, deniedByUser, canno
                      generation: String(repeating: revision, count: 64), total: 2, offset: request.offset, contacts: [row])
     }
     func bind(_ controller: OdooContactsController) {
-        controller.bind(scope, company: "Synthetic " + scope.tenant, load: fetch)
+        controller.bind(scope, company: "Synthetic " + scope.tenant, team: team, load: fetch)
     }
 }
 '''
@@ -112,7 +125,11 @@ struct ControllerChecks {
         precondition(!c.cleanupPending && !Manager.active)
     }
     static func sync(_ c: Controller) async throws {
-        c.synchronize()
+        if c.enabled { c.synchronize() } else { c.set(.odoo, enabled: true) }
+        try await wait { !c.working }
+    }
+    static func change(_ c: Controller, _ source: Controller.Source, _ enabled: Bool) async throws {
+        c.set(source, enabled: enabled)
         try await wait { !c.working }
     }
     static func main() async throws {
@@ -176,7 +193,7 @@ struct ControllerChecks {
         let enableGate = Gate()
         Manager.enabling = enableGate
         Manager.events = []
-        c.synchronize()
+        c.set(.odoo, enabled: true)
         try await wait { enableGate.waiting }
         c.revoke()
         enableGate.release()
@@ -258,6 +275,103 @@ struct ControllerChecks {
         try empty(reopened)
         precondition(clean.offsets.isEmpty)
         print("PASS: conflicting on-disk account scope is removed before another download")
+
+        let source = Source(a.scope)
+        // Build 20 stores only the tenant/account pair. Updating the app must
+        // never cause an implicit team grant or a fresh system prompt.
+        MemoryDefaults.shared.set(try JSONEncoder().encode(source.scope), forKey: "fonado.odoo.provider.enabled.v1")
+        try OdooContactStore.replace(first)
+        Manager.active = true
+        Manager.events = []
+        let upgraded = Controller()
+        source.bind(upgraded)
+        try await wait { !upgraded.working }
+        precondition(upgraded.odooEnabled && !upgraded.teamEnabled && source.teamCalls == 0)
+        precondition(!Manager.events.contains("enable") && upgraded.count == 2)
+        precondition(!upgraded.includesTeamNumber("525", name: "Mara Beispiel", scope: source.scope))
+        print("PASS: Build 20 migration preserves only the previous Odoo consent")
+
+        source.offsets = []
+        let gate = Gate()
+        Manager.signaling = gate
+        upgraded.set(.team, enabled: true)
+        try await wait { gate.waiting }
+        precondition(!upgraded.includesTeamNumber("525", name: "Mara Beispiel", scope: source.scope))
+        gate.release()
+        try await wait { !upgraded.working }
+        Manager.signaling = nil
+        precondition(upgraded.teamEnabled && upgraded.odooEnabled && upgraded.count == 4)
+        precondition(source.offsets.isEmpty && !Manager.events.contains("enable"))
+        let merged = try OdooContactStore.read()!
+        precondition(merged.contacts.suffix(2).elementsEqual(first.contacts))
+        precondition(upgraded.includesTeamNumber("525", name: "Mara Beispiel", scope: source.scope))
+        precondition(!upgraded.includesTeamNumber("525", name: "Alex Muster", scope: source.scope))
+        precondition(!upgraded.includesTeamNumber("525", name: "Mara Beispiel", scope: b.scope))
+        precondition(!upgraded.includesTeamNumber("550", name: "Alex Muster",
+                                                    scope: .init(tenant: source.scope.tenant, account: "wrong")))
+        let cold = Controller()
+        precondition(cold.includesTeamNumber("550", name: "Alex Muster", scope: source.scope))
+        Manager.active = false
+        precondition(!cold.includesTeamNumber("550", name: "Alex Muster", scope: source.scope))
+        Manager.active = true
+        print("PASS: team requires explicit consent and successful iOS signal, exact scope and name, including cold launch")
+
+        source.names["525"] = "Mara Neu"
+        source.names["550"] = nil
+        upgraded.refreshTeamIfEnabled()
+        try await wait { !upgraded.working }
+        precondition(upgraded.count == 3 && source.offsets.isEmpty)
+        precondition(!upgraded.includesTeamNumber("525", name: "Mara Beispiel", scope: source.scope))
+        precondition(upgraded.includesTeamNumber("525", name: "Mara Neu", scope: source.scope))
+        precondition(!upgraded.includesTeamNumber("550", name: "Alex Muster", scope: source.scope))
+        let updated = try OdooContactStore.read()!
+        precondition(updated.contacts.suffix(2).elementsEqual(first.contacts))
+        let calls = source.teamCalls
+        Manager.events = []
+        try await change(upgraded, .team, false)
+        let remaining = try OdooContactStore.read()!
+        precondition(remaining.contacts == first.contacts && !upgraded.teamEnabled && upgraded.odooEnabled)
+        precondition(!upgraded.includesTeamNumber("525", name: "Mara Neu", scope: source.scope))
+        precondition(Manager.events == ["signal-2"] && source.teamCalls == calls && source.offsets.isEmpty)
+        try await change(upgraded, .odoo, false)
+        try empty(upgraded)
+        print("PASS: team rename and deletion with unchanged Odoo data, offline partial removal, final disable")
+
+        source.interrupt = true
+        Manager.events = []
+        try await change(upgraded, .team, true)
+        precondition(upgraded.teamEnabled && !upgraded.odooEnabled && source.offsets.isEmpty)
+        precondition(Manager.events == ["enable", "reset", "signal-1"])
+        try await change(upgraded, .odoo, true)
+        precondition(upgraded.teamEnabled && !upgraded.odooEnabled && upgraded.count == 1)
+        precondition(upgraded.includesTeamNumber("525", name: "Mara Neu", scope: source.scope))
+        source.interrupt = false
+        try await change(upgraded, .odoo, true)
+        precondition(upgraded.teamEnabled && upgraded.odooEnabled && upgraded.count == 3)
+        source.offsets = []
+        Manager.events = []
+        try await change(upgraded, .odoo, false)
+        precondition(upgraded.teamEnabled && !upgraded.odooEnabled && upgraded.count == 1)
+        precondition(Manager.events == ["signal-1"] && source.offsets.isEmpty)
+        source.teamDenied = true
+        try await sync(upgraded)
+        try empty(upgraded)
+        precondition(!upgraded.includesTeamNumber("525", name: "Mara Neu", scope: source.scope))
+        print("PASS: team-only activation, interrupted Odoo add, Odoo-only removal, global access revocation")
+
+        source.teamDenied = false
+        let delayedTeam = Gate()
+        source.teamGate = delayedTeam
+        Manager.events = []
+        upgraded.set(.team, enabled: true)
+        try await wait { delayedTeam.waiting }
+        upgraded.revoke()
+        delayedTeam.release()
+        try await wait { !upgraded.working }
+        try empty(upgraded)
+        precondition(!Manager.events.contains("enable") && !Manager.events.contains("signal-1"))
+        precondition(MemoryDefaults.shared.values.isEmpty)
+        print("PASS: logout cancels delayed team activation without publishing or prompting")
     }
 }
 '''

@@ -85,6 +85,7 @@ fixture=r'''
 fixture+=r'''
 private enum FavoriteError: Error { case serverConflict }
 private enum LDAPAddressBookError: Error { case unavailable, rateLimited }
+private enum TeamDirectoryError: Error { case invalidResponse }
 @MainActor private final class SetupFixture {
     final class PhoneStore {
         var busy = false, connectionRestarting = false, doNotDisturb = false, cloudAutomaticRegistration = true

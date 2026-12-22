@@ -387,12 +387,31 @@ final class CustomerAccount: ObservableObject {
         incomingNames = IncomingTeamNames()
         if accountDeletionPending || (!signedIn && !sessionLockedAtLaunch) { incomingNames?.clear() }
         phone.manager.resolveIncomingTeam = { [weak self] in self?.incomingTeamContact($0) }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        phone.isPublishedTeamMember = { [weak self] contact in
+            guard let self, let active = self.incomingScope,
+                  let member = self.incomingTeamContact(contact.number),
+                  member.name == contact.name else { return false }
+            return self.odooContacts.includesTeamNumber(contact.number,
+                name: contact.name.trimmingCharacters(in: .whitespaces),
+                scope: .init(tenant: active.tenant, account: active.owner))
+        }
+        phone.confirmNativeTeamMember = { [weak self] number in
+            guard let self, let active = self.incomingScope else { return nil }
+            let team = try await self.readPhoneTeam(tenant: active.tenant, user: active.owner)
+            guard self.incomingScope == active else { return nil }
+            return team.resolvedContact(number: number)
+        }
+        #endif
         teamDirectory.didLoadTeam = { [weak self] context, snapshot in
             guard let self, self.teamContext == context, let scope = self.incomingScope,
                   context.tenantID == scope.tenant, context.accountID == scope.owner,
                   context.sessionID == self.teamSessionID else { return }
             if let snapshot {
                 self.incomingNames?.replace(with: snapshot, scope: scope)
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                self.odooContacts.refreshTeamIfEnabled()
+                #endif
                 self.phone?.manager.refreshIncomingTeam()
             } else {
                 self.incomingNames?.clear()
@@ -576,6 +595,9 @@ final class CustomerAccount: ObservableObject {
                 try expireLogin()
             }
             if let reason { throw reason }
+            if cloud, path == "team/read", [403, 404].contains(http.statusCode) {
+                throw TeamDirectoryError.invalidResponse
+            }
             #if os(iOS) && !targetEnvironment(macCatalyst)
             if cloud, path == "addressbook/odoo-export" {
                 if http.statusCode == 409 { throw OdooExportError.changed }
@@ -868,6 +890,36 @@ final class CustomerAccount: ObservableObject {
         applyAddressBookFlags(tenant.addressbook, context: context)
     }
 
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    // The team tab can be displaying a different company. Always fetch the
+    // active line's team and check the same login on both sides of the await.
+    private func readPhoneTeam(tenant: String, user: String) async throws -> TeamSnapshot {
+        let session = loginGeneration
+        let context = TeamContext(tenantID: tenant, accountID: user, sessionID: teamSessionID)
+        func check() throws {
+            guard !Task.isCancelled, signedIn, !accountDeletionPending, session == loginGeneration,
+                  teamSessionID == context.sessionID, accountID == user,
+                  let firm = activeCloudMembership, firm.id == tenant, !firm.trial.expired,
+                  configuringTenantID == nil || configuringTenantID == tenant else { throw CancellationError() }
+        }
+        try check()
+        let result: TeamSnapshot
+        do {
+            result = try await requestData("team/read",
+                bodyData: JSONEncoder().encode(["tenant_id": tenant]), cloud: true)
+        } catch {
+            try check()
+            if error is MicrosoftAccess || error is TeamDirectoryError || error is DecodingError {
+                throw OdooExportError.denied
+            }
+            throw error
+        }
+        try check()
+        do { return try result.validated(for: context) }
+        catch { throw OdooExportError.denied }
+    }
+    #endif
+
     private func applyAddressBookFlags(_ flags: CloudMembership.AddressBook?, context: TeamContext) {
         addressBookFlagsRevision = UUID()
         let enabled = flags?.enabled == true
@@ -883,7 +935,15 @@ final class CustomerAccount: ObservableObject {
         }
         let session = loginGeneration
         let owner = OdooProviderScope(tenant: firm.id, account: accountID)
-        odooContacts.bind(owner, company: firm.name) { [weak self] page in
+        odooContacts.bind(owner, company: firm.name, team: { [weak self] in
+            guard let self, self.loginGeneration == session, self.addressBookResolvesIncoming else {
+                throw CancellationError()
+            }
+            let team = try await self.readPhoneTeam(tenant: owner.tenant, user: owner.account)
+            guard self.loginGeneration == session, self.addressBookResolvesIncoming else { throw CancellationError() }
+            return OdooProviderContact.teamCards(team.members.map { ($0.id, $0.name, $0.number) },
+                selfID: owner.account, company: team.tenantName)
+        }) { [weak self] page in
             guard let self else { throw CancellationError() }
             @MainActor func current() -> Bool {
                 self.loginGeneration == session && self.signedIn && !self.accountDeletionPending &&

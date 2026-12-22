@@ -119,6 +119,8 @@ final class IncomingCallCoordinator {
     // before iOS confirms this report. Never resolve a finished call again.
     private var deferredEnds: [UUID: (reason: SystemCallEnd, contact: Contact?)] = [:]
     var resolveIncomingTeam: (String) -> Contact? = { _ in nil }
+    // Synchronous and account-scoped, because PushKit must report immediately.
+    var isPublishedTeamMember: (Contact) -> Bool = { _ in false }
     var authorizePush: (IncomingPush) -> Bool = { _ in true }
     var handlesSIP: () -> Bool = { true }
     var pushStarted: (IncomingPush) -> Void = { _ in }

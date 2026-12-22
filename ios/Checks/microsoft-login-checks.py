@@ -47,6 +47,7 @@ private final class Fixture: URLProtocol, @unchecked Sendable {
 }
 enum FavoriteError: Error { case serverConflict }
 enum LDAPAddressBookError: Error { case rateLimited, unavailable }
+enum TeamDirectoryError: Error { case invalidResponse }
 enum CallPullError: Error { case unavailable, invalidGrant }
 @MainActor private final class Account {
     static var launches = 0

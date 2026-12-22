@@ -7,6 +7,15 @@ extension OdooProviderContact {
     func contactCard() -> CNMutableContact {
         let card = CNMutableContact()
         func clean(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if id.hasPrefix("team:") {
+            // The validated team snapshot supplies one literal PBX extension.
+            card.givenName = name
+            card.organizationName = company
+            if let phone = phones.first {
+                card.phoneNumbers = [CNLabeledValue(label: "Fonado intern", value: CNPhoneNumber(stringValue: phone.value))]
+            }
+            return card
+        }
         card.givenName = clean(first_name)
         card.familyName = clean(last_name)
         card.organizationName = clean(company)

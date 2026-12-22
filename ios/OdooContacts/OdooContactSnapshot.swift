@@ -8,6 +8,37 @@ struct OdooProviderContact: Codable, Equatable, Sendable {
     struct Phone: Codable, Equatable, Sendable {
         let label, value: String
     }
+
+    // The host checks the active tenant and permission before supplying its team.
+    // Count all owners first, including the current user and unusable names.
+    static func teamCards(_ rows: [(id: String, name: String, number: String?)],
+                          selfID: String, company: String) -> [OdooProviderContact] {
+        func validID(_ id: String) -> Bool {
+            (1...96).contains(id.utf8.count) && id.utf8.allSatisfy {
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+            }
+        }
+        func title(_ text: String) -> String? {
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.precomposedStringWithCompatibilityMapping.contains("@"),
+                  trimmed.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+            return trimmed
+        }
+        guard validID(selfID), let firm = title(company) else { return [] }
+        var users = [String: Int](), owners = [String: Int]()
+        for row in rows {
+            users[row.id, default: 0] += 1
+            if let number = row.number { owners[number, default: 0] += 1 }
+        }
+        return rows.compactMap { row -> OdooProviderContact? in
+            guard row.id != selfID, validID(row.id), users[row.id] == 1,
+                  let number = row.number, owners[number] == 1,
+                  number.utf8.count == 3, number.hasPrefix("5"), number.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let name = title(row.name), name.rangeOfCharacter(from: .letters) != nil else { return nil }
+            return Self(id: "team:" + row.id, name: name, first_name: "", last_name: "",
+                        company: firm, email: "", position: "", phones: [.init(label: "extension", value: number)])
+        }.sorted { $0.id < $1.id }
+    }
 }
 
 struct OdooContactSnapshot: Codable, Sendable {
@@ -21,6 +52,14 @@ struct OdooContactSnapshot: Codable, Sendable {
               date.timeIntervalSince1970.isFinite,
               contacts.allSatisfy({ !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   ids.insert($0.id).inserted }) else { throw OdooSnapshotError.invalidSnapshot }
+        // Check the shared file on both sides. A malformed team card must not
+        // introduce an outside number, extra personal fields or a duplicate.
+        let team = contacts.filter { $0.id.hasPrefix("team:") }
+        if let first = team.first {
+            let input = team.map { (id: String($0.id.dropFirst(5)), name: $0.name, number: $0.phones.first?.value) }
+            guard OdooProviderContact.teamCards(input, selfID: accountID, company: first.company)
+                    == team.sorted(by: { $0.id < $1.id }) else { throw OdooSnapshotError.invalidSnapshot }
+        }
     }
 
     // Length-prefixed fields avoid ambiguous concatenation and keep source IDs out of system identifiers.

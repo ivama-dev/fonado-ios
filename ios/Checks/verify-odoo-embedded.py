@@ -11,7 +11,7 @@ with (app/'Info.plist').open('rb') as f: host=plistlib.load(f)
 with (ext/'Info.plist').open('rb') as f: provider=plistlib.load(f)
 for k in ('CFBundleShortVersionString','CFBundleVersion'): assert host[k]==provider[k],k
 assert host['MinimumOSVersion']=='17.0' and provider['MinimumOSVersion']=='18.0'
-assert provider['CFBundleDisplayName']=='Fonado · Odoo'
+assert provider['CFBundleDisplayName']=='Fonado'
 assert provider['CFBundlePackageType']=='XPC!'
 assert provider['CFBundleIdentifier']==host['CFBundleIdentifier']+'.odoo'=='ai.fonado.ios.odoo'
 assert provider['EXAppExtensionAttributes']['EXExtensionPointIdentifier']=='com.apple.contact.provider.extension'

@@ -16,6 +16,24 @@ enum TeamCallHandle {
             && number.utf8.allSatisfy { (48...57).contains($0) }
     }
 
+    static func isProviderNumber(_ number: String) -> Bool {
+        number.utf8.count == 3 && number.first == "5" && isExtension(number)
+    }
+
+    // A numeric item in Phone may outlive the account, an assignment or a
+    // contact card. The PBX, never a contact's display name, supplies the target.
+    static func callback(_ proposed: Contact, confirmed: Contact?) -> Contact? {
+        guard isProviderNumber(proposed.number), let confirmed,
+              confirmed.number == proposed.number, confirmed.id.hasPrefix("team:"),
+              value(for: confirmed) != nil else { return nil }
+        if proposed.id.hasPrefix("team:"), proposed.id != confirmed.id { return nil }
+        let name = proposed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actual = confirmed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.isEmpty || name == proposed.number || actual.caseInsensitiveCompare(name) == .orderedSame
+        else { return nil }
+        return confirmed
+    }
+
     static func value(for contact: Contact) -> String? {
         guard contact.id.hasPrefix("team:") || contact.id == "incoming-team:" + contact.number,
               isExtension(contact.number) else { return nil }

@@ -23,6 +23,15 @@ struct SystemCallActivityChecks {
         for number in ["525", "550"] {
             let member = Contact(id: "team:a:\(number)", name: "Anna Müller", role: "Team", number: number)
             let address = "Anna Müller · DW \(number)"
+            let numeric = Contact(id: number, name: member.name, role: "Anrufliste", number: number)
+            precondition(TeamCallHandle.isProviderNumber(number))
+            precondition(TeamCallHandle.callback(numeric, confirmed: member) == member)
+            precondition(TeamCallHandle.callback(numeric, confirmed: nil) == nil)
+            let reassigned = Contact(id: "team:a:another", name: "Andere Person", role: "Team", number: number)
+            precondition(TeamCallHandle.callback(numeric, confirmed: reassigned) == nil)
+            let different = Contact(id: "team:b:\(number)", name: member.name, role: "Team", number: number)
+            precondition(TeamCallHandle.callback(member, confirmed: different) == nil)
+            precondition(TeamCallHandle.callback(numeric, confirmed: numeric) == nil)
             let lookup: (String) -> Contact? = { $0 == number ? member : nil }
             let cached = Contact(id: "incoming-team:" + number, name: member.name, role: "Eingehend", number: number)
             precondition(TeamCallHandle.value(for: member) == address && TeamCallHandle.value(for: cached) == address)
@@ -51,6 +60,10 @@ struct SystemCallActivityChecks {
         for number in ["0", "0123", "+43525", "1234567", "anonym", "５２５", "*525#"] {
             precondition(TeamCallHandle.value(for: Contact(id: "team:a:u", name: "Test", role: "Team", number: number)) == nil)
         }
+        for number in ["50", "112", "144", "499", "600", "5250", "５２５", "+43525", "525\n", "*525#"] {
+            precondition(!TeamCallHandle.isProviderNumber(number))
+        }
+        print("PASS: verified numeric 5xx targets, no mismatched names, foreign teams or external suffixes")
         precondition(TeamCallHandle.value(for: Contact(id: "local", name: "Test", role: "Kontakt", number: "525")) == nil)
         print("PASS: verified PBX callback via Recents, missed record or handoff, cold cache, changed names and malformed handles")
         precondition(SystemCallActivity.contact(from: intent([person("+1 202 555 0133")]))?.number == "+12025550133")

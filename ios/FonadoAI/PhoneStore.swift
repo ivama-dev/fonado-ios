@@ -62,6 +62,8 @@ final class PhoneStore: ObservableObject {
     }
     #if os(iOS)
     private var systemCalls: SystemIncomingCalls?
+    var isPublishedTeamMember: (Contact) -> Bool = { _ in false }
+    var confirmNativeTeamMember: ((String) async throws -> Contact?)?
     let watchCallNotifications = WatchCallNotifications()
     #endif
     var onPushPreferenceChanged: () -> Void = {}
@@ -142,6 +144,9 @@ final class PhoneStore: ObservableObject {
         manager.resolveConnectedExtension = { [weak self] number in self?.resolveTeamContact(number) }
         manager.resolveContact = { [weak self] number in
             guard let self else { return nil }
+            #if os(iOS)
+            if TeamCallHandle.isProviderNumber(number) { return self.manager.resolveIncomingTeam(number) }
+            #endif
             let directory = ContactsDirectory()
             await directory.refresh() // Uses existing permission only; never prompts during a call.
             guard !Task.isCancelled else { return nil }
@@ -193,6 +198,7 @@ final class PhoneStore: ObservableObject {
         }
         let coordinator = service.coordinator!
         manager.attachIncomingCalls(coordinator)
+        coordinator.isPublishedTeamMember = { [weak self] in self?.isPublishedTeamMember($0) == true }
         coordinator.handlesSIP = { [weak self] in self?.cloudPushActive == true }
         coordinator.authorizePush = { [weak self] push in
             guard let self, let cloud = push.cloud, let binding = self.cloudPushBinding else { return false }
@@ -298,7 +304,17 @@ final class PhoneStore: ObservableObject {
         // A callback can start after a registration delay. Revalidate the address
         // before dialing and resolve number-only entries from earlier app versions.
         let target: Contact
-        if let address = TeamCallHandle.value(for: contact) {
+        if TeamCallHandle.isProviderNumber(contact.number) {
+            // A card, a cached caller name or a historical numeric handle alone
+            // is never authority to dial an internal participant.
+            guard let current = try? await confirmNativeTeamMember?(contact.number),
+                  let verified = TeamCallHandle.callback(contact, confirmed: current),
+                  cloudPushActive, account.username == endpoint, !busy, registration == .registered,
+                  nativeCallRequest == request, !Task.isCancelled else {
+                throw PhoneError.message("Die Durchwahl konnte nicht bestätigt werden. Bitte im Team prüfen.")
+            }
+            target = verified
+        } else if let address = TeamCallHandle.value(for: contact) {
             guard let current = TeamCallHandle.resolve(address, using: manager.resolveIncomingTeam) else {
                 throw PhoneError.message("Die Durchwahl konnte nicht bestätigt werden. Bitte im Team prüfen.")
             }

@@ -64,6 +64,7 @@ struct OdooDirectoryDownload {
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import SwiftUI
 import ContactProvider
+import CryptoKit
 
 /// No session, Odoo credentials or private address-book access in the extension.
 /// Only the explicit switch is allowed to call the system permission dialog.
@@ -71,8 +72,21 @@ import ContactProvider
 final class OdooContactsController: ObservableObject {
     typealias Scope = OdooProviderScope
     typealias Loader = (OdooDirectoryDownload.Request) async throws -> OdooDirectoryDownload.Page
+    typealias TeamLoader = @MainActor () async throws -> [OdooProviderContact]
+    enum Source: String, Identifiable {
+        case team = "Interne Durchwahlen"
+        case odoo = "Odoo-Kontakte"
+        var id: String { rawValue }
+    }
+    private struct BindingRecord: Codable {
+        let scope: Scope
+        let team, odoo: Bool
+        let published: Set<Data>
+    }
     @Published private(set) var company: String?
-    @Published private(set) var enabled = false
+    @Published private(set) var teamEnabled = false
+    @Published private(set) var odooEnabled = false
+    var enabled: Bool { teamEnabled || odooEnabled }
     @Published private(set) var working = false
     @Published private(set) var count: Int?
     @Published private(set) var lastSync: Date?
@@ -82,17 +96,44 @@ final class OdooContactsController: ObservableObject {
 
     private var scope: Scope?
     private var load: Loader?
+    private var loadTeam: TeamLoader?
     private var task: Task<Void, Never>?
     private var operation = UUID()
     private var attemptedAt: Date?
     private let defaults = UserDefaults.standard
-    private let bindingKey = "fonado.odoo.provider.enabled.v1"
+    private let legacyKey = "fonado.odoo.provider.enabled.v1"
+    private let bindingKey = "fonado.contacts.provider.sources.v2"
     private let pendingKey = "fonado.odoo.provider.cleanup.v1"
     private let lastSyncKey = "fonado.odoo.provider.lastSync.v1"
 
-    private var saved: Scope? {
-        guard let data = defaults.data(forKey: bindingKey) else { return nil }
-        return try? JSONDecoder().decode(Scope.self, from: data)
+    private var hasBinding: Bool {
+        defaults.object(forKey: bindingKey) != nil || defaults.object(forKey: legacyKey) != nil
+    }
+    private var binding: BindingRecord? {
+        if defaults.object(forKey: bindingKey) != nil {
+            guard let data = defaults.data(forKey: bindingKey),
+                  let record = try? JSONDecoder().decode(BindingRecord.self, from: data),
+                  record.team || record.odoo else { return nil }
+            return record
+        }
+        // Build 20 granted only Odoo. It never implies consent to publish the team.
+        guard let data = defaults.data(forKey: legacyKey),
+              let previous = try? JSONDecoder().decode(Scope.self, from: data) else { return nil }
+        return BindingRecord(scope: previous, team: false, odoo: true, published: [])
+    }
+    private var saved: Scope? { binding?.scope }
+
+    // PushKit can arrive before the first scene. Keep only compact fingerprints
+    // of acknowledged names in the consent record, never names or dial strings.
+    private static func fingerprint(_ number: String, _ name: String) -> Data {
+        Data(SHA256.hash(data: Data((number + ":" + name).utf8)))
+    }
+
+    func includesTeamNumber(_ number: String, name: String, scope expected: Scope) -> Bool {
+        guard #available(iOS 18, *), !cleanupPending, !defaults.bool(forKey: pendingKey),
+              scope == nil || scope == expected, let binding, binding.scope == expected, binding.team,
+              binding.published.contains(Self.fingerprint(number, name)) else { return false }
+        return (try? ContactProviderManager().isEnabled) == true
     }
 
     init() {
@@ -100,14 +141,14 @@ final class OdooContactsController: ObservableObject {
         if cleanupPending { deactivate(); return }
         guard #available(iOS 18, *), saved == nil else { return }
         // A missing or unreadable opt-in cannot authorize a surviving domain.
-        if defaults.object(forKey: bindingKey) != nil || (try? ContactProviderManager().isEnabled) == true {
+        if hasBinding || (try? ContactProviderManager().isEnabled) == true {
             deactivate()
         } else {
             try? OdooContactStore.clear()
         }
     }
 
-    func bind(_ next: Scope, company name: String, load: @escaping Loader) {
+    func bind(_ next: Scope, company name: String, team: @escaping TeamLoader, load: @escaping Loader) {
         guard #available(iOS 18, *) else { return }
         if next != scope {
             if let saved, saved != next { deactivate() }
@@ -117,11 +158,13 @@ final class OdooContactsController: ObservableObject {
         }
         company = name
         self.load = load
-        guard !working, !cleanupPending, saved == next else { return }
+        self.loadTeam = team
+        guard !working, !cleanupPending, let binding, binding.scope == next else { return }
         do {
             guard try ContactProviderManager().isEnabled else { deactivate(); return }
         } catch { self.error = "Der iPhone-Kontaktanbieter ist derzeit nicht erreichbar."; return }
-        enabled = true
+        teamEnabled = binding.team
+        odooEnabled = binding.odoo
         if let attemptedAt, Date().timeIntervalSince(attemptedAt) < 300 { return }
         synchronize(userInitiated: false)
     }
@@ -134,7 +177,8 @@ final class OdooContactsController: ObservableObject {
         company = nil
         scope = nil
         load = nil
-        if working || enabled || defaults.object(forKey: bindingKey) != nil || cleanupPending { deactivate() }
+        loadTeam = nil
+        if working || enabled || hasBinding || cleanupPending { deactivate() }
     }
 
     // Only explicit sign-out waits. Session expiry can run inside the download itself.
@@ -169,10 +213,12 @@ final class OdooContactsController: ObservableObject {
         guard #available(iOS 18, *) else { return }
         if cleanupPending && working { return }
         defaults.set(true, forKey: pendingKey)
+        defaults.removeObject(forKey: legacyKey)
         defaults.removeObject(forKey: bindingKey)
         defaults.removeObject(forKey: lastSyncKey)
         cleanupPending = true
-        enabled = false
+        teamEnabled = false
+        odooEnabled = false
         count = nil
         lastSync = nil
         attemptedAt = nil
@@ -200,21 +246,57 @@ final class OdooContactsController: ObservableObject {
         }
     }
 
+    func set(_ source: Source, enabled value: Bool) {
+        guard !working, !cleanupPending, scope != nil else { return }
+        let team = source == .team ? value : teamEnabled
+        let odoo = source == .odoo ? value : odooEnabled
+        guard team != teamEnabled || odoo != odooEnabled else { return }
+        guard team || odoo else { deactivate(); return }
+        refresh(team: team, odoo: odoo, fetchTeam: source == .team && value,
+                fetchOdoo: source == .odoo && value)
+    }
+
     func synchronize(userInitiated: Bool = true) {
-        guard #available(iOS 18, *), !working, !cleanupPending, let scope, let load else { return }
+        guard enabled else { return } // Only the two explicit switches can grant consent.
+        refresh(team: teamEnabled, odoo: odooEnabled, fetchTeam: teamEnabled, fetchOdoo: odooEnabled)
+    }
+
+    func refreshTeamIfEnabled() {
+        guard teamEnabled else { return }
+        refresh(team: true, odoo: odooEnabled, fetchTeam: true, fetchOdoo: false)
+    }
+
+    private static func validateTeam(_ rows: [OdooProviderContact]) throws -> Set<Data> {
+        var numbers = Set<String>(), ids = Set<String>(), fingerprints = Set<Data>()
+        for row in rows {
+            guard row.id.hasPrefix("team:"), row.id.count > 5, ids.insert(row.id).inserted,
+                  !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  row.phones.count == 1, let phone = row.phones.first, phone.label == "extension",
+                  phone.value.utf8.count == 3, phone.value.first == "5",
+                  phone.value.utf8.allSatisfy({ (48...57).contains($0) }),
+                  numbers.insert(phone.value).inserted else { throw OdooExportError.invalid }
+            fingerprints.insert(fingerprint(phone.value, row.name))
+        }
+        return fingerprints
+    }
+
+    private func refresh(team: Bool, odoo: Bool, fetchTeam: Bool, fetchOdoo: Bool) {
+        guard #available(iOS 18, *), !working, !cleanupPending, let scope, let load, let loadTeam else { return }
         let activating = !enabled
-        guard !activating || userInitiated else { return }
-        attemptedAt = Date()
+        let removing = (teamEnabled && !team) || (odooEnabled && !odoo)
+        if fetchOdoo || activating || !odoo { attemptedAt = Date() }
+        // Removal must work offline. Mark it pending before reading the other
+        // source, so a process exit cannot restore a revoked selection.
+        if removing { defaults.set(true, forKey: pendingKey) }
         enqueue { [weak self] id in
             guard let self else { return }
-            var started = false
+            var publishing = removing
             @MainActor func check() throws {
                 guard self.operation == id, !Task.isCancelled, self.scope == scope else { throw CancellationError() }
             }
             do {
                 let manager = try ContactProviderManager()
                 if !activating && !manager.isEnabled { self.deactivate(); return }
-                self.progress = "Firmenadressbuch wird geprüft …"
                 let stored = try await Task.detached(priority: .utility) { try OdooContactStore.read() }.value
                 try check()
                 if let stored {
@@ -227,59 +309,83 @@ final class OdooContactsController: ObservableObject {
                     self.count = stored.contacts.count
                     self.lastSync = self.defaults.object(forKey: self.lastSyncKey) as? Date
                 }
-                var snapshot: OdooContactSnapshot?
-                for attempt in 0...1 {
-                    var download = OdooDirectoryDownload(scope: scope)
-                    do {
-                        repeat {
-                            try check()
-                            let page = try await load(download.request)
-                            try check()
-                            self.progress = "\(page.offset + page.contacts.count) von \(page.total) Kontakten"
-                            snapshot = try download.receive(page)
-                        } while snapshot == nil
-                        break
-                    } catch OdooExportError.changed where attempt == 0 { continue }
+                // Read the other source only from the same authorized snapshot.
+                // Toggling one source never contacts the other service.
+                var internalRows = team && self.teamEnabled ? stored?.contacts.filter { $0.id.hasPrefix("team:") } ?? [] : []
+                var externalRows = odoo && self.odooEnabled ? stored?.contacts.filter { !$0.id.hasPrefix("team:") } ?? [] : []
+                if fetchTeam {
+                    self.progress = "Interne Durchwahlen werden geladen …"
+                    internalRows = try await loadTeam()
+                    try check()
                 }
-                guard let snapshot else { throw OdooExportError.invalid }
+                let published = try Self.validateTeam(internalRows)
+                if fetchOdoo {
+                    for attempt in 0...1 {
+                        var download = OdooDirectoryDownload(scope: scope)
+                        do {
+                            while true {
+                                try check()
+                                let page = try await load(download.request)
+                                try check()
+                                self.progress = "\(page.offset + page.contacts.count) von \(page.total) Odoo-Kontakten"
+                                if let snapshot = try download.receive(page) {
+                                    externalRows = snapshot.contacts
+                                    break
+                                }
+                            }
+                            break
+                        } catch OdooExportError.changed where attempt == 0 { continue }
+                    }
+                }
                 try check()
+                let contacts = internalRows + externalRows
+                let record = BindingRecord(scope: scope, team: team, odoo: odoo, published: published)
+                let consent = try JSONEncoder().encode(record)
                 self.progress = "An iOS übergeben …"
                 if activating {
                     self.defaults.set(true, forKey: self.pendingKey)
-                    started = true
+                    publishing = true
                     if !manager.isEnabled { try await manager.enable() }
                     try check()
                     guard manager.isEnabled else { throw ContactProviderError.deniedByUser }
-                    // An old, disabled domain must never contribute content to a new login.
                     try await manager.reset()
                     try check()
                 }
                 guard manager.isEnabled else { self.deactivate(); return }
-                if stored?.generation != snapshot.generation {
+                // Use both datasets, not just the Odoo generation. No replacement
+                // for identical content, preserving the previous change journal.
+                if stored?.contacts != contacts {
+                    let snapshot = OdooContactSnapshot(tenantID: scope.tenant, accountID: scope.account,
+                                                       generation: UUID().uuidString, contacts: contacts, date: Date())
+                    self.defaults.set(true, forKey: self.pendingKey)
+                    publishing = true
                     try OdooContactStore.replace(snapshot)
                 }
                 try check()
                 try await manager.signalEnumerator()
                 try check()
                 guard manager.isEnabled else { self.deactivate(); return }
-                self.defaults.set(try JSONEncoder().encode(scope), forKey: self.bindingKey)
-                // Unchanged generations retain their original file and change journal.
-                let checkedAt = Date()
-                self.defaults.set(checkedAt, forKey: self.lastSyncKey)
+                self.defaults.set(consent, forKey: self.bindingKey)
+                self.defaults.removeObject(forKey: self.legacyKey)
+                if fetchTeam || fetchOdoo {
+                    let checkedAt = Date()
+                    self.defaults.set(checkedAt, forKey: self.lastSyncKey)
+                    self.lastSync = checkedAt
+                }
                 self.defaults.removeObject(forKey: self.pendingKey)
-                self.count = snapshot.contacts.count
-                self.lastSync = checkedAt
-                self.enabled = true
+                self.count = contacts.count
+                self.teamEnabled = team
+                self.odooEnabled = odoo
             } catch {
                 guard self.operation == id else { return }
-                if started || (error as? OdooExportError) == .denied || (error as? OdooExportError) == .invalid {
+                if publishing || (error as? OdooExportError) == .denied || (error as? OdooExportError) == .invalid {
                     self.deactivate()
                 }
                 switch error {
                 case ContactProviderError.deniedByUser:
-                    self.error = "iOS hat den Zugriff nicht freigegeben. Prüfe die Kontaktanbieter in den Einstellungen."
+                    self.error = "iOS hat den Zugriff nicht freigegeben. Prüfe die Kontaktanbieter in den iPhone-Einstellungen."
                 case OdooExportError.denied:
-                    self.error = "Für dieses Konto ist das Odoo-Adressbuch nicht freigegeben."
+                    self.error = "Für dieses Konto ist der Kontaktanbieter nicht freigegeben."
                 case OdooExportError.invalid:
                     self.error = "Der abgerufene Kontaktbestand konnte nicht bestätigt werden."
                 default:
@@ -296,7 +402,7 @@ struct OdooContactsLink: View {
     var body: some View {
         if provider.company != nil || provider.enabled || provider.cleanupPending {
             NavigationLink { OdooContactsSettings(provider: provider) } label: {
-                Label("Odoo-Kontakte", systemImage: "person.crop.rectangle.stack")
+                Label("iPhone-Kontakte", systemImage: "person.crop.rectangle.stack")
             }
         }
     }
@@ -305,19 +411,28 @@ struct OdooContactsLink: View {
 @available(iOS 18, *)
 private struct OdooContactsSettings: View {
     @ObservedObject var provider: OdooContactsController
-    @State private var confirmRemoval = false
+    @State private var removal: OdooContactsController.Source?
+
+    private func toggle(_ source: OdooContactsController.Source, enabled: Bool, icon: String) -> some View {
+        Toggle(isOn: Binding(get: { enabled }, set: { value in
+            if value { provider.set(source, enabled: true) } else { removal = source }
+        })) {
+            Label(source.rawValue, systemImage: icon)
+        }.disabled(provider.working || provider.cleanupPending || provider.company == nil)
+    }
 
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: Binding(get: { provider.enabled }, set: { value in
-                    if value { provider.synchronize() } else { confirmRemoval = true }
-                })) {
-                    Label("Auf dem iPhone anzeigen", systemImage: "person.crop.rectangle.stack")
-                }.disabled(provider.working || provider.cleanupPending || provider.company == nil)
                 if let company = provider.company { LabeledContent("Firma", value: company) }
+                toggle(.team, enabled: provider.teamEnabled, icon: "person.2")
+            } header: { SettingsHeader("Team") } footer: {
+                Text("Rufe Durchwahlen über Fonado an. Beim Tippen in Kontakte kann das iPhone die kurze Nummer über Mobilfunk wählen. Ob iOS den Namen beim Klingeln und im Verlauf erkennt, entscheidet Apple.")
+            }
+            Section {
+                toggle(.odoo, enabled: provider.odooEnabled, icon: "person.crop.rectangle.stack")
             } header: { SettingsHeader("Firmenadressbuch") } footer: {
-                Text("Die Odoo-Kontakte erscheinen als eigene, schreibgeschützte Liste in Kontakte und stehen Telefon, Mail und Apps mit Kontaktzugriff zur Verfügung. Deine privaten Kontakte bleiben unverändert. Fonado überträgt sie nicht an Odoo.")
+                Text("Fonado stellt die gewählten Kontakte in einer schreibgeschützten Liste bereit. Telefon, Mail und andere Apps mit Kontaktzugriff können sie sehen. Deine privaten Kontakte bleiben unverändert.")
             }
             Section {
                 if let count = provider.count { LabeledContent("An iOS übergeben", value: String(count)) }
@@ -327,20 +442,23 @@ private struct OdooContactsSettings: View {
                 } else if provider.cleanupPending {
                     Button("Entfernen erneut versuchen") { provider.deactivate() }
                 } else if provider.enabled {
-                    Button("Jetzt aktualisieren") { provider.synchronize() }
-                        .disabled(provider.company == nil)
+                    Button("Jetzt aktualisieren") { provider.synchronize() }.disabled(provider.company == nil)
                 }
                 if let message = provider.error { Text(message).foregroundStyle(.secondary) }
             } footer: {
-                Text("Fonado prüft regelmäßig beim Öffnen, ob es Änderungen gibt. Mehrfach vergebene Telefonnummern bleiben ausgespart. Beim Ausschalten oder Abmelden entfernt Fonado nur die eigene Liste.")
+                Text("Beim Abmelden entfernt Fonado die gesamte Fonado-Liste von diesem iPhone.")
             }
         }
-        .navigationTitle("Odoo-Kontakte")
+        .navigationTitle("iPhone-Kontakte")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Odoo-Kontakte von diesem iPhone entfernen?", isPresented: $confirmRemoval) {
-            Button("Odoo-Liste entfernen", role: .destructive) { provider.deactivate() }
+        .confirmationDialog("Kontakte vom iPhone entfernen?", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), presenting: removal) { source in
+            Button("\(source.rawValue) entfernen", role: .destructive) { provider.set(source, enabled: false) }
             Button("Abbrechen", role: .cancel) {}
-        } message: { Text("Die Originale in Odoo und deine privaten Kontakte bleiben erhalten.") }
+        } message: { _ in
+            Text("Die Originaldaten bleiben erhalten. Die andere Auswahl ändert sich nicht.")
+        }
     }
 }
 #endif
