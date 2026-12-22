@@ -8,5 +8,9 @@
 	<true/>
 	<key>com.apple.developer.siri</key>
 	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.ai.fonado.ios.odoo</string>
+	</array>
 </dict>
 </plist>

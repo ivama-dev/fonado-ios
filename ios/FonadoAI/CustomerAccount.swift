@@ -104,6 +104,7 @@ struct CloudMembership: Decodable, Identifiable {
     struct AddressBook: Decodable {
         let enabled, configured: Bool
         let resolve_incoming: Bool?
+        var odoo_contact_provider: Bool? = nil
     }
 }
 struct CallForwardingSettings: Decodable {
@@ -233,6 +234,9 @@ final class CustomerAccount: ObservableObject {
     private var incomingNames: IncomingTeamNames?
     private var sessionLockedAtLaunch = false
     let addressBook = LDAPAddressBook()
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    let odooContacts = OdooContactsController()
+    #endif
     private var addressBookResolvesIncoming = false
     private var addressBookFlagsRevision = UUID()
     private var addressBookPolling: Task<Void, Never>?
@@ -377,6 +381,9 @@ final class CustomerAccount: ObservableObject {
 
     func attach(phone: PhoneStore) {
         self.phone = phone
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if accountDeletionPending || (!signedIn && !sessionLockedAtLaunch) { odooContacts.revoke() }
+        #endif
         incomingNames = IncomingTeamNames()
         if accountDeletionPending || (!signedIn && !sessionLockedAtLaunch) { incomingNames?.clear() }
         phone.manager.resolveIncomingTeam = { [weak self] in self?.incomingTeamContact($0) }
@@ -450,6 +457,9 @@ final class CustomerAccount: ObservableObject {
         guard result == errSecSuccess else { throw PhoneError.message("Anmeldung konnte nicht im Schlüsselbund gespeichert werden.") }
     }
     private func beginLogin(_ value: String) {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        odooContacts.revoke()
+        #endif
         sessionLockedAtLaunch = false
         incomingNames?.clear()
         phone?.cancelCloudRegistrationIntent()
@@ -566,6 +576,12 @@ final class CustomerAccount: ObservableObject {
                 try expireLogin()
             }
             if let reason { throw reason }
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if cloud, path == "addressbook/odoo-export" {
+                if http.statusCode == 409 { throw OdooExportError.changed }
+                if [403, 404].contains(http.statusCode) { throw OdooExportError.denied }
+            }
+            #endif
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
             if cloud, path == "device-configuration", http.statusCode == 409, failure?.code == "device_limit_reached" {
                 throw ProvisioningError.deviceLimitReached
@@ -693,6 +709,9 @@ final class CustomerAccount: ObservableObject {
             pictureThumbnail = cloud.user?.id == accountID ? cloud.user?.picture?.thumbnail : nil
             cloudMemberships = cloud.tenants
             historyMemberships = Set(cloud.tenants.map(\.id))
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if activeCloudMembership == nil { odooContacts.revoke() }
+            #endif
             if activeCloudMembership == nil { incomingNames?.clear() }
             updateTeamContext()
             updateAddressBookContext()
@@ -714,6 +733,9 @@ final class CustomerAccount: ObservableObject {
                 incomingNames?.offlineScope = incomingScope
             } else {
                 incomingNames?.clear()
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                odooContacts.revoke()
+                #endif
             }
             cloudMemberships = []
             updateTeamContext()
@@ -729,7 +751,12 @@ final class CustomerAccount: ObservableObject {
         if sessionLockedAtLaunch, !signedIn, token.isEmpty, !accountDeletionPending {
             restoreCredentials()
             if let owner = rememberedSession?.user_id { phone?.selectFavoriteOwner(owner) }
-            if !sessionLockedAtLaunch && !signedIn { incomingNames?.clear() }
+            if !sessionLockedAtLaunch && !signedIn {
+                incomingNames?.clear()
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                odooContacts.revoke()
+                #endif
+            }
         }
         guard signedIn, !accountDeletionPending else { return }
         await perform { try await loadSummary() }
@@ -847,6 +874,35 @@ final class CustomerAccount: ObservableObject {
         let configured = flags?.configured == true
         addressBookResolvesIncoming = enabled && configured && flags?.resolve_incoming == true
         addressBook.setContext(context, enabled: enabled, configured: configured)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard addressBookResolvesIncoming, flags?.odoo_contact_provider == true,
+              let firm = activeCloudMembership, !firm.trial.expired,
+              firm.id == context.tenantID, accountID == context.accountID, !accountDeletionPending else {
+            odooContacts.revoke()
+            return
+        }
+        let session = loginGeneration
+        let owner = OdooProviderScope(tenant: firm.id, account: accountID)
+        odooContacts.bind(owner, company: firm.name) { [weak self] page in
+            guard let self else { throw CancellationError() }
+            @MainActor func current() -> Bool {
+                self.loginGeneration == session && self.signedIn && !self.accountDeletionPending &&
+                    self.accountID == owner.account && self.activeCloudMembership?.id == owner.tenant &&
+                    self.addressBookResolvesIncoming && page.tenant_id == owner.tenant
+            }
+            guard current() else { throw CancellationError() }
+            let result: OdooDirectoryDownload.Page
+            do {
+                result = try await self.requestData("addressbook/odoo-export",
+                    bodyData: JSONEncoder().encode(page), cloud: true)
+            } catch is MicrosoftAccess {
+                guard !Task.isCancelled, current() else { throw CancellationError() }
+                throw OdooExportError.denied
+            }
+            guard current() else { throw CancellationError() }
+            return result
+        }
+        #endif
     }
 
     private func refreshAddressBookStatus() async {
@@ -855,6 +911,7 @@ final class CustomerAccount: ObservableObject {
         struct Status: Decodable {
             let tenant_id: String
             let enabled, configured, resolve_incoming: Bool
+            let odoo_contact_provider: Bool?
         }
         do {
             let result: Status = try await requestData("addressbook/status",
@@ -863,9 +920,11 @@ final class CustomerAccount: ObservableObject {
                   addressBookTenant?.id == context.tenantID,
                   result.tenant_id == context.tenantID else { return }
             applyAddressBookFlags(.init(enabled: result.enabled, configured: result.configured,
-                                        resolve_incoming: result.resolve_incoming), context: context)
-        } catch LDAPAddressBookError.unavailable {
-            guard !Task.isCancelled, addressBook.context == context, addressBookFlagsRevision == flagsRevision else { return }
+                                        resolve_incoming: result.resolve_incoming,
+                                        odoo_contact_provider: result.odoo_contact_provider), context: context)
+        } catch LDAPAddressBookError.unavailable, is MicrosoftAccess {
+            guard !Task.isCancelled, addressBook.context == context, addressBookFlagsRevision == flagsRevision,
+                  addressBookTenant?.id == context.tenantID else { return }
             applyAddressBookFlags(nil, context: context)
         } catch { /* A temporary connection failure does not invalidate membership. */ }
     }
@@ -1304,6 +1363,9 @@ final class CustomerAccount: ObservableObject {
         }
         guard !phone.busy else { throw PhoneError.message("Bitte zuerst das Gespräch beenden.") }
         let owner = accountID, login = token
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        odooContacts.willSelect(.init(tenant: membership.id, account: owner))
+        #endif
         configuringTenantID = membership.id
         deviceLimitTenantID = nil
         pushStatus = "Deine Nebenstelle wird eingerichtet …"
@@ -1370,6 +1432,9 @@ final class CustomerAccount: ObservableObject {
         throw PhoneError.message("Die Einrichtung dauert noch etwas. Bitte erneut versuchen.")
     }
     private func clearSession() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        odooContacts.revoke()
+        #endif
         sessionLockedAtLaunch = false
         incomingNames?.clear()
         phone?.cancelCloudRegistrationIntent()
@@ -1408,7 +1473,10 @@ final class CustomerAccount: ObservableObject {
             guard phone?.busy != true else { throw PhoneError.message("Bitte zuerst das Gespräch beenden.") }
             // Only explicit sign-out retires a device. Stop SIP, push and automatic
             // reconnect before the server revokes this installation's credentials.
-            defer { clearSession() }
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            clearAddressBook()
+            odooContacts.revoke()
+            #endif
             var localCleanupFailed = false
             do { try phone?.forgetAccount() } catch { localCleanupFailed = true }
             do {
@@ -1425,8 +1493,15 @@ final class CustomerAccount: ObservableObject {
                 default: break // Removed, or a server without a device result.
                 }
             } catch {
-                throw PhoneError.message("Lokal abgemeldet. Die Entfernung dieses Geräts wurde nicht bestätigt. Bitte prüfe deine Geräte im Kundenbereich.")
+                message = "Lokal abgemeldet. Die Entfernung dieses Geräts wurde nicht bestätigt. Bitte prüfe deine Geräte im Kundenbereich."
             }
+            // End the session even if Contacts is still waiting for a system prompt.
+            clearSession()
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if !(await odooContacts.revokeAndWait()) {
+                message += (message.isEmpty ? "Abgemeldet. " : " ") + "Die Entfernung der Odoo-Kontakte ist noch nicht bestätigt. Bitte schalte den Anbieter in den iPhone-Einstellungen aus."
+            }
+            #endif
             if localCleanupFailed {
                 message += (message.isEmpty ? "Abgemeldet. " : " ") + "Die lokalen Telefoniedaten konnten nicht vollständig bereinigt werden."
             }
@@ -1453,6 +1528,9 @@ final class CustomerAccount: ObservableObject {
                 }
                 guard result == errSecSuccess else { throw PhoneError.message("Die Löschanfrage konnte nicht sicher gespeichert werden. Bitte das iPhone entsperren und erneut versuchen.") }
                 pendingAccountDeletion = attempt; accountDeletionPending = true
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                odooContacts.revoke()
+                #endif
                 incomingNames?.clear()
                 clearAddressBook()
             }

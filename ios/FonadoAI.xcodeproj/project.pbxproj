@@ -55,6 +55,12 @@
 		57A000000000000000000041 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 57A000000000000000000019 /* PrivacyInfo.xcprivacy */; };
 		57A000000000000000000040 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 57A000000000000000000017 /* Assets.xcassets */; };
 		57A000000000000000000002 /* FonadoWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 57A000000000000000000001 /* FonadoWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		0D0018000000000000000011 /* OdooContacts.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = 0D0018000000000000000001 /* OdooContacts.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		0D0018000000000000000012 /* OdooContactsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0018000000000000000002 /* OdooContactsProvider.swift */; };
+		0D0018000000000000000013 /* OdooContactSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0018000000000000000003 /* OdooContactSnapshot.swift */; };
+		0D0018000000000000000014 /* OdooContactsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0018000000000000000004 /* OdooContactsController.swift */; };
+		0D0018000000000000000015 /* OdooContactSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0018000000000000000003 /* OdooContactSnapshot.swift */; };
+		0D0018000000000000000017 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0D0018000000000000000007 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,6 +70,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 57A000000000000000000000;
 			remoteInfo = FonadoWatch;
+		};
+		0D0018000000000000000021 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0D0018000000000000000000;
+			remoteInfo = OdooContacts;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -77,6 +90,17 @@
 				57A000000000000000000002 /* FonadoWatch.app in Embed Watch Content */,
 			);
 			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0D0018000000000000000023 /* Embed ExtensionKit Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				0D0018000000000000000011 /* OdooContacts.appex in Embed ExtensionKit Extensions */,
+			);
+			name = "Embed ExtensionKit Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -132,6 +156,13 @@
 		57A000000000000000000017 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		57A000000000000000000018 /* WristPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WristPacket.swift; sourceTree = "<group>"; };
 		57A000000000000000000001 /* FonadoWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FonadoWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0D0018000000000000000001 /* OdooContacts.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = OdooContacts.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		0D0018000000000000000002 /* OdooContactsProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OdooContactsProvider.swift; sourceTree = "<group>"; };
+		0D0018000000000000000003 /* OdooContactSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OdooContactSnapshot.swift; sourceTree = "<group>"; };
+		0D0018000000000000000004 /* OdooContactsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OdooContactsController.swift; sourceTree = "<group>"; };
+		0D0018000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		0D0018000000000000000006 /* OdooContacts.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OdooContacts.entitlements; sourceTree = "<group>"; };
+		0D0018000000000000000007 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -144,6 +175,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		57A000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0D0018000000000000000025 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -185,6 +223,7 @@
 				DEE7DF751724AD32994F36D8 /* DeviceContactsView.swift */,
 				94305CAA0979B3690189FF17 /* LDAPAddressBook.swift */,
 				94305CAA0979B3690189FF19 /* AddressBookView.swift */,
+				0D0018000000000000000004 /* OdooContactsController.swift */,
 				F4290C3CF6D2E2C2BEAD0595 /* SIPCore.swift */,
 				9C8D833AC78856189172D440 /* SIPConnectionStatusView.swift */,
 				D528EA33647C80B7DE28BDDF /* SIPConnectionCoordinator.swift */,
@@ -204,6 +243,7 @@
 			isa = PBXGroup;
 			children = (
 				500A096B8A0044C96F4B0E55 /* FonadoAI */,
+				0D0018000000000000000020 /* OdooContacts */,
 				57A000000000000000000008 /* FonadoWatch */,
 				57A000000000000000000009 /* WristShared */,
 				FBDC4F23F93125BBEEAE800C /* Products */,
@@ -214,6 +254,7 @@
 			isa = PBXGroup;
 			children = (
 				38A007151ABE87CC01A5B6E9 /* FonadoAI.app */,
+				0D0018000000000000000001 /* OdooContacts.appex */,
 				57A000000000000000000001 /* FonadoWatch.app */,
 			);
 			name = Products;
@@ -240,6 +281,18 @@
 			path = WristShared;
 			sourceTree = "<group>";
 		};
+		0D0018000000000000000020 /* OdooContacts */ = {
+			isa = PBXGroup;
+			children = (
+				0D0018000000000000000002 /* OdooContactsProvider.swift */,
+				0D0018000000000000000003 /* OdooContactSnapshot.swift */,
+				0D0018000000000000000005 /* Info.plist */,
+				0D0018000000000000000006 /* OdooContacts.entitlements */,
+				0D0018000000000000000007 /* PrivacyInfo.xcprivacy */,
+			);
+			path = OdooContacts;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -250,11 +303,13 @@
 				BCE16DD0260827ECF338C787 /* Sources */,
 				7561BFB015D8F536760CB671 /* Frameworks */,
 				0189424A5A60FED329FA868E /* Resources */,
+				0D0018000000000000000023 /* Embed ExtensionKit Extensions */,
 				57A000000000000000000004 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				0D0018000000000000000022 /* PBXTargetDependency */,
 				57A00000000000000000000A /* PBXTargetDependency */,
 			);
 			name = FonadoAI;
@@ -282,6 +337,23 @@
 			productReference = 57A000000000000000000001 /* FonadoWatch.app */;
 			productType = "com.apple.product-type.application";
 		};
+		0D0018000000000000000000 /* OdooContacts */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0D0018000000000000000027 /* Build configuration list for PBXNativeTarget "OdooContacts" */;
+			buildPhases = (
+				0D0018000000000000000024 /* Sources */,
+				0D0018000000000000000025 /* Frameworks */,
+				0D0018000000000000000026 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OdooContacts;
+			productName = OdooContacts;
+			productReference = 0D0018000000000000000001 /* OdooContacts.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -291,6 +363,15 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					0D0018000000000000000000 = {
+						CreatedOnToolsVersion = 27.2;
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups.iOS = {
+								enabled = 1;
+							};
+						};
+					};
 					57A000000000000000000000 = {
 						CreatedOnToolsVersion = 27.2;
 						ProvisioningStyle = Automatic;
@@ -305,6 +386,9 @@
 						ProvisioningStyle = Automatic;
 						SystemCapabilities = {
 							com.apple.BackgroundModes = {
+								enabled = 1;
+							};
+							com.apple.ApplicationGroups.iOS = {
 								enabled = 1;
 							};
 							com.apple.Push = {
@@ -332,6 +416,7 @@
 			projectRoot = "";
 			targets = (
 				0E8A3AD980EC179856012B7E /* FonadoAI */,
+				0D0018000000000000000000 /* OdooContacts */,
 				57A000000000000000000000 /* FonadoWatch */,
 			);
 		};
@@ -355,6 +440,14 @@
 			files = (
 				57A000000000000000000041 /* PrivacyInfo.xcprivacy in Resources */,
 				57A000000000000000000040 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0D0018000000000000000026 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0D0018000000000000000017 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -398,6 +491,8 @@
 				DCC65F99C335DF5B4A9960BB /* DeviceContactsView.swift in Sources */,
 				94305CAA0979B3690189FF18 /* LDAPAddressBook.swift in Sources */,
 				94305CAA0979B3690189FF20 /* AddressBookView.swift in Sources */,
+				0D0018000000000000000014 /* OdooContactsController.swift in Sources */,
+				0D0018000000000000000015 /* OdooContactSnapshot.swift in Sources */,
 				E7D83E04AD019530C6F61567 /* SIPCore.swift in Sources */,
 				C11B7FE7A91939B6CEA3C522 /* SIPConnectionStatusView.swift in Sources */,
 				245B30970225D276A6BB2C45 /* SIPConnectionCoordinator.swift in Sources */,
@@ -423,6 +518,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0D0018000000000000000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0D0018000000000000000012 /* OdooContactsProvider.swift in Sources */,
+				0D0018000000000000000013 /* OdooContactSnapshot.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -430,6 +534,11 @@
 			isa = PBXTargetDependency;
 			target = 57A000000000000000000000 /* FonadoWatch */;
 			targetProxy = 57A000000000000000000003 /* PBXContainerItemProxy */;
+		};
+		0D0018000000000000000022 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0D0018000000000000000000 /* OdooContacts */;
+			targetProxy = 0D0018000000000000000021 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -441,7 +550,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Configuration/CarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				DEVELOPMENT_TEAM = T8KX8P7FUS;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configuration/CarPlay-Info.plist;
@@ -458,7 +567,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.11;
+				MARKETING_VERSION = 0.2.12;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -477,7 +586,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Configuration/CarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				DEVELOPMENT_TEAM = T8KX8P7FUS;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configuration/CarPlay-Info.plist;
@@ -494,7 +603,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.11;
+				MARKETING_VERSION = 0.2.12;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -543,7 +652,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				DEVELOPMENT_TEAM = T8KX8P7FUS;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FonadoWatch/Info.plist;
@@ -551,7 +660,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.11;
+				MARKETING_VERSION = 0.2.12;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -569,7 +678,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				DEVELOPMENT_TEAM = T8KX8P7FUS;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FonadoWatch/Info.plist;
@@ -577,7 +686,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.11;
+				MARKETING_VERSION = 0.2.12;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -586,6 +695,62 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 4;
 				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		0D0018000000000000000028 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = OdooContacts/OdooContacts.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 20;
+				DEVELOPMENT_TEAM = T8KX8P7FUS;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OdooContacts/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.12;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios.odoo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		0D0018000000000000000029 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = OdooContacts/OdooContacts.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 20;
+				DEVELOPMENT_TEAM = T8KX8P7FUS;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OdooContacts/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.12;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.fonado.ios.odoo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -615,6 +780,15 @@
 			buildConfigurations = (
 				57A00000000000000000000C /* Debug */,
 				57A00000000000000000000D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0D0018000000000000000027 /* Build configuration list for PBXNativeTarget "OdooContacts" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0D0018000000000000000028 /* Debug */,
+				0D0018000000000000000029 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

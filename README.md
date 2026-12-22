@@ -2,6 +2,21 @@
 
 Native SwiftUI-App ab iOS 17 mit Liblinphone 5.5.23. Bundle-ID `ai.fonado.ios`; Xcode-Scheme **FonadoAI**. Dieses Repository enthält ausschließlich App-Quellen, App-Konfiguration, Assets, Lizenzen und isolierte Prüfungen. Der Telefonie-/Kontoserver wird separat im [Server-Repository](https://github.com/ivama-dev/fonado) verwaltet.
 
+## Version 0.2.12 (20) · Odoo-Kontakte auf dem iPhone
+
+Ab iOS 18 kann das aktive Telefoniekonto einen eigenen, schreibgeschützten [Kontaktanbieter](https://developer.apple.com/documentation/ContactProvider) bereitstellen. Für den internen Test muss der Server das Konto und die Firma gemeinsam freischalten. Die Odoo-Anbindung und ihre Rufnummernauflösung müssen aktiv sein. Die Übernahme ist anfangs ausgeschaltet.
+
+1. Öffne in Fonado über das Zahnrad oben rechts die **Einstellungen**. Unter **Telefonie** wähle **Odoo-Kontakte**.
+2. Prüfe den Firmennamen und aktiviere **Auf dem iPhone anzeigen**. Bestätige die Freigabe in iOS. Beim ersten Mal lädt Fonado den vollständigen Bestand, bevor die Freigabe erscheint.
+3. Öffne **Kontakte → Listen** und prüfe die Liste von Fonado. In **Alle Kontakte** kann iOS mehrere Quellen gemeinsam darstellen. Auch Telefon, Mail und andere Apps mit entsprechendem Kontaktzugriff können die bereitgestellten Karten verwenden.
+4. Zum Entfernen schalte **Auf dem iPhone anzeigen** aus und bestätige **Odoo-Liste entfernen**. Abmelden oder Wechseln des aktiven Telefoniekontos entfernt die Liste ebenfalls. Änderungen an den Originalen erfolgen in Odoo.
+
+Die Erweiterung schreibt keine Karten in private Konten oder iCloud und lädt keine persönlichen Kontakte zu Odoo hoch. Sie erhält ausschließlich die Firmenkopie über die App-Gruppe. Sie verwendet weder das Anmeldetoken noch eine zusätzliche Leseberechtigung für das private Adressbuch. Der Bestand umfasst Name, Firma, Funktion, E-Mail und eindeutige internationale Rufnummern. Mehrfach belegte Nummern entfallen bei allen betroffenen Karten. Durchwahlen des internen Teams bleiben Teil der eigenen Fonado-Anruferkennung.
+
+**Jetzt aktualisieren** holt den Bestand sofort. Bei aktiver App prüft Fonado den Abgleich regelmäßig, frühestens nach fünf Minuten. Bei einer Verbindungsstörung bleibt die letzte vollständige Kopie lokal lesbar. Ein Entzug auf dem Server greift auf dem Gerät erst mit der nächsten erfolgreichen Prüfung oder bei einer ausdrücklichen Ablehnung. Der angezeigte Zähler bestätigt die Übergabe an iOS. Die Indexierung durch Kontakte kann noch dauern.
+
+Die Prüfungen laufen über `bash ios/Checks/run-odoo-provider.sh`, `python3 ios/Checks/odoo-controller-checks.py` und für das signierte iPhone-Paket über `python3 ios/Checks/verify-odoo-embedded.py /Pfad/FonadoAI.app --signed`. Der reguläre App-Build benötigt die App-Gruppe `group.ai.fonado.ios.odoo` für die App und `ai.fonado.ios.odoo` als Erweiterung. Eine Installation mit anderer Bundle-ID muss die Gruppe im Projekt, in den Entitlements und in `OdooContactSnapshot.swift` anpassen.
+
 ## Version 0.2.11 (19) · Anrufernamen in der Telefon-App
 
 Auf dem iPhone meldet Fonado Anrufe über CallKit. Bei eindeutig zugeordneten internen Durchwahlen liefert die App den Teamnamen als Anrufernamen. Falls die Telefon-App im Verlauf die Adresse anzeigt, enthält auch diese den Namen, zum Beispiel „Mara Beispiel · DW 525“. Beim Rückruf prüft Fonado die Adresse gegen das Team des aktiven Anschlusses. Gewählt wird nur die Durchwahl. Lässt sich die Zuordnung nicht bestätigen, öffne das Team und prüfe die Durchwahl dort. Nummern aus früheren Versionen sind weiterhin wählbar.

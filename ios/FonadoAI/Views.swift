@@ -1197,6 +1197,9 @@ struct SettingsView: View {
                     NavigationLink { WatchCallSettings() } label: {
                         Label("Apple Watch", systemImage: "applewatch")
                     }
+                    #if os(iOS) && !targetEnvironment(macCatalyst)
+                    if #available(iOS 18, *) { OdooContactsLink(provider: customer.odooContacts) }
+                    #endif
                 } header: { SettingsHeader("Telefonie") }
                 Section {
                     Picker(selection: $startTab) {
